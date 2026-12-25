@@ -1,0 +1,6 @@
+{
+  "name": "Nusantara Atlas 3D",
+  "description": "Platform peta Indonesia interaktif 3D berbasis PostGIS MVT vector tiles, MapLibre GL JS, Redis cache, Google OAuth2 RBAC, dan ekspor GeoJSON/Shapefile.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
