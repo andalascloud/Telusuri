@@ -16,12 +16,16 @@ import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   attachOptionalAuth,
+  authenticateLocalUser,
+  claimFirstAdminAccount,
   consumeOAuthState,
+  createLocalUserByAdmin,
   createOAuthState,
   createSessionForUser,
   deleteSession,
   getRedirectUri,
   getUserFromSession,
+  isFirstRunAdminSetupRequired,
   isGoogleOAuthConfigured,
   listUsers,
   renderOAuthCallbackHtml,
@@ -98,6 +102,24 @@ const updateFeatureSchema = createFeatureSchema.partial();
 const updateUserSchema = z.object({
   role: z.enum(['admin', 'kontributor', 'viewer']).optional(),
   isActive: z.boolean().optional(),
+});
+
+const setupAdminSchema = z.object({
+  name: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter').max(80),
+  email: z.string().trim().email('Format email tidak valid'),
+  password: z.string().min(8, 'Kata sandi minimal 8 karakter').max(128),
+});
+
+const localLoginSchema = z.object({
+  email: z.string().trim().email('Format email tidak valid'),
+  password: z.string().min(1, 'Kata sandi wajib diisi').max(128),
+});
+
+const createUserByAdminSchema = z.object({
+  name: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter').max(80),
+  email: z.string().trim().email('Format email tidak valid'),
+  role: z.enum(['admin', 'kontributor', 'viewer']),
+  password: z.string().min(8, 'Kata sandi minimal 8 karakter').max(128),
 });
 
 function parseBboxParam(raw: unknown): [number, number, number, number] | undefined {
@@ -347,6 +369,100 @@ export function createApp(options?: { enableRateLimit?: boolean }) {
     }
   });
 
+  app.post(
+    '/api/auth/setup-admin',
+    authLimiter,
+    requireOriginForCookieMutation,
+    (req, res, next) => {
+      try {
+        if (!isFirstRunAdminSetupRequired()) {
+          res.status(409).json({
+            error: 'Akun admin pertama sudah diklaim. Silakan masuk melalui form login atau Google.',
+            code: 'ADMIN_ALREADY_CLAIMED',
+          });
+          return;
+        }
+        const parsed = setupAdminSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(parsed.error.issues.map((i) => i.message).join('; '));
+        }
+        const adminUser = claimFirstAdminAccount(parsed.data);
+        const sessionId = createSessionForUser(adminUser);
+        res.cookie(SESSION_COOKIE_NAME, sessionId, {
+          ...BASE_COOKIE_OPTIONS,
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+        });
+
+        recordAuditEvent({
+          userId: adminUser.id,
+          userEmail: adminUser.email,
+          userRole: adminUser.role,
+          action: 'ADMIN_BOOTSTRAP_CLAIM',
+          resource: 'auth',
+          status: 'success',
+          details: 'Login pertama berhasil diklaim sebagai Admin',
+          ipAddress: req.ip || 'unknown',
+        });
+
+        res.status(201).json({
+          connected: true,
+          user: {
+            id: adminUser.id,
+            email: adminUser.email,
+            name: adminUser.name,
+            role: adminUser.role,
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/auth/login',
+    authLimiter,
+    requireOriginForCookieMutation,
+    (req, res, next) => {
+      try {
+        const parsed = localLoginSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(parsed.error.issues.map((i) => i.message).join('; '));
+        }
+        const user = authenticateLocalUser(parsed.data.email, parsed.data.password);
+        const sessionId = createSessionForUser(user);
+        res.cookie(SESSION_COOKIE_NAME, sessionId, {
+          ...BASE_COOKIE_OPTIONS,
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+        });
+
+        recordAuditEvent({
+          userId: user.id,
+          userEmail: user.email,
+          userRole: user.role,
+          action: 'LOCAL_LOGIN',
+          resource: 'auth',
+          status: 'success',
+          details: `Masuk melalui form login sebagai ${user.role}`,
+          ipAddress: req.ip || 'unknown',
+        });
+
+        res.json({
+          connected: true,
+          user: {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            avatarUrl: user.avatarUrl,
+            role: user.role,
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   app.get('/api/auth/status', authLimiter, (req: AuthenticatedRequest, res) => {
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const user = getUserFromSession(sid);
@@ -362,6 +478,7 @@ export function createApp(options?: { enableRateLimit?: boolean }) {
           }
         : null,
       oauthConfigured: isGoogleOAuthConfigured(),
+      needsAdminBootstrap: isFirstRunAdminSetupRequired(),
     });
   });
 
@@ -651,6 +768,41 @@ export function createApp(options?: { enableRateLimit?: boolean }) {
     requireRole(['admin']),
     (_req, res) => {
       res.json({ users: listUsers() });
+    },
+  );
+
+  app.post(
+    '/api/admin/users',
+    apiLimiter,
+    requireOriginForCookieMutation,
+    requireRole(['admin']),
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const parsed = createUserByAdminSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(parsed.error.issues.map((i) => i.message).join('; '));
+        }
+        const created = createLocalUserByAdmin({
+          name: parsed.data.name,
+          email: parsed.data.email,
+          role: parsed.data.role as UserRole,
+          password: parsed.data.password,
+        });
+        const actor = req.authUser!;
+        recordAuditEvent({
+          userId: actor.id,
+          userEmail: actor.email,
+          userRole: actor.role,
+          action: 'USER_CREATE',
+          resource: `users/${created.id}`,
+          status: 'success',
+          details: `Menambahkan akun ${created.email} sebagai ${created.role}`,
+          ipAddress: req.ip || 'unknown',
+        });
+        res.status(201).json(created);
+      } catch (err) {
+        next(err);
+      }
     },
   );
 

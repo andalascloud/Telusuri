@@ -3,12 +3,11 @@ import {
   Activity,
   Database,
   Edit3,
-  Lock,
   MapPin,
   Plus,
   RefreshCw,
-  Shield,
   Trash2,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import type {
@@ -21,6 +20,7 @@ import type {
   UserRole,
 } from '../../shared/types.ts';
 import { CATEGORY_LABELS_ID } from '../../shared/types.ts';
+import { AuthLoginCard } from './AuthLoginCard.tsx';
 
 interface AuthUser {
   id: string;
@@ -33,9 +33,11 @@ interface AuthUser {
 interface AdminPanelProps {
   authUser: AuthUser | null;
   oauthConfigured: boolean;
+  needsAdminBootstrap: boolean;
   onConnectGoogle: () => void;
   connectingOAuth: boolean;
   oauthError: string | null;
+  onAuthSuccess: () => Promise<void>;
   features: SpatialFeatureRecord[];
   health: SystemHealthInfo | null;
   onRefreshFeatures: () => Promise<void>;
@@ -50,9 +52,11 @@ type AdminTab = 'spatial' | 'users' | 'audit' | 'cache';
 export function AdminPanel({
   authUser,
   oauthConfigured,
+  needsAdminBootstrap,
   onConnectGoogle,
   connectingOAuth,
   oauthError,
+  onAuthSuccess,
   features,
   health,
   onRefreshFeatures,
@@ -83,6 +87,13 @@ export function AdminPanel({
   const [address, setAddress] = useState('');
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Admin create-user form state
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserRole, setNewUserRole] = useState<UserRole>('kontributor');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [creatingUser, setCreatingUser] = useState(false);
 
   useEffect(() => {
     if (pickedCoordinate) {
@@ -255,6 +266,35 @@ export function AdminPanel({
     }
   };
 
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingUser(true);
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newUserName,
+          email: newUserEmail,
+          role: newUserRole,
+          password: newUserPassword,
+        }),
+      });
+      const body = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(body.error || 'Gagal menambahkan pengguna');
+      setNewUserName('');
+      setNewUserEmail('');
+      setNewUserPassword('');
+      onNotify('Akun pengguna baru berhasil ditambahkan.');
+      await loadAdminResources();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal menambahkan pengguna.', true);
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
   const handleFlushCache = async () => {
     try {
       const res = await fetch('/api/admin/cache/flush', {
@@ -271,56 +311,16 @@ export function AdminPanel({
   };
 
   if (!authUser) {
-    const callbackUrl =
-      typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '/auth/callback';
-
     return (
-      <div className="mx-auto max-w-3xl px-6 py-12">
-        <div className="rounded-xl border border-slate-200 bg-white p-8">
-          <div className="flex items-start gap-4">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-blue-600">
-              <Lock className="h-6 w-6" />
-            </div>
-            <div className="flex-1">
-              <h1 className="text-xl font-bold text-slate-900">
-                Panel Administrasi & Manajemen Spasial
-              </h1>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-                Masuk menggunakan akun Google OAuth2 untuk mengakses editor fitur spasial 3D, manajemen peran pengguna (Admin & Kontributor), pemantauan log audit Winston, dan kontrol cache Redis.
-              </p>
-
-              <div className="mt-6 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={onConnectGoogle}
-                  disabled={connectingOAuth}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
-                >
-                  <Shield className="h-4 w-4" />
-                  {connectingOAuth ? 'Menghubungkan ke Google...' : 'Masuk dengan Google OAuth2'}
-                </button>
-              </div>
-
-              {oauthError && (
-                <p role="alert" className="mt-3 text-sm font-medium text-red-600">
-                  {oauthError}
-                </p>
-              )}
-
-              <div className="mt-6 border-t border-slate-200 pt-5 text-xs text-slate-600">
-                <p className="font-semibold text-slate-800">
-                  Status Konfigurasi OAuth2: {oauthConfigured ? 'Siap digunakan' : 'Menunggu kredensial GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET'}
-                </p>
-                <p className="mt-1.5">
-                  Daftarkan Redirect URI berikut pada Google Cloud Console (Credentials &gt; OAuth 2.0 Client ID):
-                </p>
-                <code className="mt-2 block rounded-md border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-slate-800 select-all">
-                  {callbackUrl}
-                </code>
-              </div>
-            </div>
-          </div>
-        </div>
+      <div className="mx-auto flex max-w-4xl flex-col items-center px-6 py-12">
+        <AuthLoginCard
+          oauthConfigured={oauthConfigured}
+          needsAdminBootstrap={needsAdminBootstrap}
+          onConnectGoogle={onConnectGoogle}
+          connectingOAuth={connectingOAuth}
+          oauthError={oauthError}
+          onAuthSuccess={onAuthSuccess}
+        />
       </div>
     );
   }
@@ -666,52 +666,102 @@ export function AdminPanel({
 
       {/* TAB 2: USER ROLE MANAGEMENT */}
       {activeTab === 'users' && isAdmin && (
-        <div className="mt-6 overflow-x-auto rounded-lg border border-slate-200 bg-white">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                <th className="px-4 py-3 font-semibold">Nama Pengguna</th>
-                <th className="px-4 py-3 font-semibold">Email</th>
-                <th className="px-4 py-3 font-semibold">Peran (RBAC)</th>
-                <th className="px-4 py-3 font-semibold">Status</th>
-                <th className="px-4 py-3 font-semibold">Login Terakhir</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {users.map((u) => (
-                <tr key={u.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-2.5 font-medium text-slate-900">{u.name}</td>
-                  <td className="px-4 py-2.5 font-mono text-slate-600">{u.email}</td>
-                  <td className="px-4 py-2.5">
-                    <select
-                      aria-label={`Ubah role untuk ${u.email}`}
-                      value={u.role}
-                      onChange={(e) =>
-                        void handleUpdateUser(u.id, e.target.value as UserRole, u.isActive)
-                      }
-                      className="rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700"
-                    >
-                      <option value="admin">Admin</option>
-                      <option value="kontributor">Kontributor</option>
-                      <option value="viewer">Viewer</option>
-                    </select>
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleUpdateUser(u.id, u.role, !u.isActive)}
-                      className={`font-medium ${u.isActive ? 'text-emerald-700' : 'text-red-600'}`}
-                    >
-                      {u.isActive ? 'Aktif' : 'Dinonaktifkan'}
-                    </button>
-                  </td>
-                  <td className="px-4 py-2.5 font-mono tabular-nums text-slate-500">
-                    {new Date(u.lastLoginAt).toLocaleString('id-ID')}
-                  </td>
+        <div className="mt-6 space-y-4">
+          <form
+            onSubmit={handleCreateUser}
+            className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 md:grid-cols-5"
+          >
+            <input
+              required
+              minLength={2}
+              value={newUserName}
+              onChange={(e) => setNewUserName(e.target.value)}
+              placeholder="Nama lengkap"
+              className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+            />
+            <input
+              required
+              type="email"
+              value={newUserEmail}
+              onChange={(e) => setNewUserEmail(e.target.value)}
+              placeholder="email@instansi.id"
+              className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+            />
+            <select
+              value={newUserRole}
+              onChange={(e) => setNewUserRole(e.target.value as UserRole)}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="kontributor">Kontributor</option>
+              <option value="admin">Admin</option>
+              <option value="viewer">Viewer</option>
+            </select>
+            <input
+              required
+              type="password"
+              minLength={8}
+              value={newUserPassword}
+              onChange={(e) => setNewUserPassword(e.target.value)}
+              placeholder="Kata sandi (min 8)"
+              className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={creatingUser}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              {creatingUser ? 'Menyimpan...' : 'Tambah Akun'}
+            </button>
+          </form>
+
+          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="px-4 py-3 font-semibold">Nama Pengguna</th>
+                  <th className="px-4 py-3 font-semibold">Email</th>
+                  <th className="px-4 py-3 font-semibold">Peran (RBAC)</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 font-semibold">Login Terakhir</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {users.map((u) => (
+                  <tr key={u.id} className="hover:bg-slate-50">
+                    <td className="px-4 py-2.5 font-medium text-slate-900">{u.name}</td>
+                    <td className="px-4 py-2.5 font-mono text-slate-600">{u.email}</td>
+                    <td className="px-4 py-2.5">
+                      <select
+                        aria-label={`Ubah role untuk ${u.email}`}
+                        value={u.role}
+                        onChange={(e) =>
+                          void handleUpdateUser(u.id, e.target.value as UserRole, u.isActive)
+                        }
+                        className="rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700"
+                      >
+                        <option value="admin">Admin</option>
+                        <option value="kontributor">Kontributor</option>
+                        <option value="viewer">Viewer</option>
+                      </select>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleUpdateUser(u.id, u.role, !u.isActive)}
+                        className={`font-medium ${u.isActive ? 'text-emerald-700' : 'text-red-600'}`}
+                      >
+                        {u.isActive ? 'Aktif' : 'Dinonaktifkan'}
+                      </button>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums text-slate-500">
+                      {new Date(u.lastLoginAt).toLocaleString('id-ID')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

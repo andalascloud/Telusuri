@@ -23,14 +23,23 @@ interface SessionRecord {
   expiresAt: number;
 }
 
+interface ClaimedAdminRecord {
+  userId: string;
+  email: string;
+  passwordHash: string;
+}
+
 const globalAuth = globalThis as typeof globalThis & {
   __oauthPendingStates?: Map<string, PendingStateEntry>;
   __oauthSessions?: Map<string, SessionRecord>;
   __nusantaraUsers?: Map<string, UserAccount>;
+  __nusantaraPasswordHashes?: Map<string, string>;
+  __nusantaraClaimedAdmin?: ClaimedAdminRecord | null;
 };
 
 const pendingStates = (globalAuth.__oauthPendingStates ??= new Map());
 const sessions = (globalAuth.__oauthSessions ??= new Map());
+const passwordHashes = (globalAuth.__nusantaraPasswordHashes ??= new Map());
 const usersStore = (globalAuth.__nusantaraUsers ??= new Map<string, UserAccount>([
   [
     'usr-admin-seed',
@@ -264,6 +273,189 @@ export function updateUserRoleAndStatus(
   };
   usersStore.set(userId, updated);
   return updated;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+}
+
+function timingSafeTextEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+export function isFirstRunAdminSetupRequired(): boolean {
+  if (process.env['ADMIN_PASSCODE']?.trim()) {
+    return false;
+  }
+  return !globalAuth.__nusantaraClaimedAdmin;
+}
+
+export function claimFirstAdminAccount(input: {
+  email: string;
+  name: string;
+  password: string;
+}): UserAccount {
+  if (!isFirstRunAdminSetupRequired()) {
+    throw new AuthorizationError(
+      'Akun admin pertama sudah diklaim atau ADMIN_PASSCODE telah dikonfigurasi di server.',
+    );
+  }
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const now = new Date().toISOString();
+
+  let existing: UserAccount | undefined;
+  for (const user of usersStore.values()) {
+    if (user.email.toLowerCase() === normalizedEmail) {
+      existing = user;
+      break;
+    }
+  }
+
+  const adminUser: UserAccount = existing
+    ? {
+        ...existing,
+        name: input.name.trim() || existing.name,
+        role: 'admin',
+        isActive: true,
+        lastLoginAt: now,
+      }
+    : {
+        id: `usr-${crypto.randomBytes(6).toString('hex')}`,
+        email: normalizedEmail,
+        name: input.name.trim() || normalizedEmail.split('@')[0],
+        role: 'admin',
+        isActive: true,
+        createdAt: now,
+        lastLoginAt: now,
+      };
+
+  const hashed = hashPassword(input.password);
+  usersStore.set(adminUser.id, adminUser);
+  passwordHashes.set(normalizedEmail, hashed);
+  globalAuth.__nusantaraClaimedAdmin = {
+    userId: adminUser.id,
+    email: normalizedEmail,
+    passwordHash: hashed,
+  };
+  return adminUser;
+}
+
+export function createLocalUserByAdmin(input: {
+  email: string;
+  name: string;
+  role: UserRole;
+  password: string;
+}): UserAccount {
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const now = new Date().toISOString();
+
+  let existing: UserAccount | undefined;
+  for (const user of usersStore.values()) {
+    if (user.email.toLowerCase() === normalizedEmail) {
+      existing = user;
+      break;
+    }
+  }
+
+  const user: UserAccount = existing
+    ? {
+        ...existing,
+        name: input.name.trim() || existing.name,
+        role: input.role,
+        isActive: true,
+      }
+    : {
+        id: `usr-${crypto.randomBytes(6).toString('hex')}`,
+        email: normalizedEmail,
+        name: input.name.trim() || normalizedEmail.split('@')[0],
+        role: input.role,
+        isActive: true,
+        createdAt: now,
+        lastLoginAt: now,
+      };
+
+  usersStore.set(user.id, user);
+  passwordHashes.set(normalizedEmail, hashPassword(input.password));
+  return user;
+}
+
+export function authenticateLocalUser(email: string, password: string): UserAccount {
+  const normalizedEmail = email.trim().toLowerCase();
+  const envPasscode = process.env['ADMIN_PASSCODE']?.trim();
+  const now = new Date().toISOString();
+
+  if (envPasscode && timingSafeTextEqual(password, envPasscode)) {
+    const adminEmails = (process.env['ADMIN_EMAILS'] || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const targetEmail = adminEmails.includes(normalizedEmail)
+      ? normalizedEmail
+      : normalizedEmail || adminEmails[0] || 'admin@nusantara-gis.id';
+
+    let existing: UserAccount | undefined;
+    for (const user of usersStore.values()) {
+      if (user.email.toLowerCase() === targetEmail) {
+        existing = user;
+        break;
+      }
+    }
+    const adminUser: UserAccount = existing
+      ? { ...existing, role: 'admin', isActive: true, lastLoginAt: now }
+      : {
+          id: `usr-${crypto.randomBytes(6).toString('hex')}`,
+          email: targetEmail,
+          name: 'Administrator',
+          role: 'admin',
+          isActive: true,
+          createdAt: now,
+          lastLoginAt: now,
+        };
+    usersStore.set(adminUser.id, adminUser);
+    return adminUser;
+  }
+
+  const storedHash = passwordHashes.get(normalizedEmail);
+  if (!storedHash || !verifyPassword(password, storedHash)) {
+    throw new AuthenticationError('Email atau kata sandi tidak valid.');
+  }
+
+  let matchedUser: UserAccount | undefined;
+  for (const user of usersStore.values()) {
+    if (user.email.toLowerCase() === normalizedEmail) {
+      matchedUser = user;
+      break;
+    }
+  }
+  if (!matchedUser) {
+    throw new AuthenticationError('Akun pengguna tidak ditemukan.');
+  }
+  if (!matchedUser.isActive) {
+    throw new AuthorizationError('Akun Anda sedang dinonaktifkan oleh Administrator.');
+  }
+
+  const updated = { ...matchedUser, lastLoginAt: now };
+  usersStore.set(updated.id, updated);
+  return updated;
+}
+
+export function resetLocalAuthForTest(): void {
+  globalAuth.__nusantaraClaimedAdmin = null;
+  passwordHashes.clear();
 }
 
 export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {

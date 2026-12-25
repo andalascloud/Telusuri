@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LogOut, ShieldCheck } from 'lucide-react';
+import { LogIn, LogOut } from 'lucide-react';
 import type {
   SpatialCategory,
   SpatialFeatureRecord,
@@ -7,6 +7,7 @@ import type {
   UserRole,
 } from '../shared/types.ts';
 import { AdminPanel } from './components/AdminPanel.tsx';
+import { AuthLoginCard } from './components/AuthLoginCard.tsx';
 import { DocsAndDockerView } from './components/DocsAndDockerView.tsx';
 import { IndonesiaMap3D } from './components/IndonesiaMap3D.tsx';
 import { isTrustedOAuthOrigin } from './lib/oauthClient.ts';
@@ -36,6 +37,8 @@ export default function App() {
 
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [oauthConfigured, setOauthConfigured] = useState(false);
+  const [needsAdminBootstrap, setNeedsAdminBootstrap] = useState(false);
+  const [showLoginModal, setShowLoginModal] = useState(false);
   const [connectingOAuth, setConnectingOAuth] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [health, setHealth] = useState<SystemHealthInfo | null>(null);
@@ -69,9 +72,11 @@ export default function App() {
         connected: boolean;
         user: AuthUser | null;
         oauthConfigured: boolean;
+        needsAdminBootstrap?: boolean;
       };
       setAuthUser(data.user);
       setOauthConfigured(data.oauthConfigured);
+      setNeedsAdminBootstrap(Boolean(data.needsAdminBootstrap));
     } catch {
       // Ignore transient check errors
     }
@@ -142,6 +147,7 @@ export default function App() {
         popupRef.current = null;
         setConnectingOAuth(false);
         setOauthError(null);
+        setShowLoginModal(false);
         void fetchAuthStatus();
         showToast('Berhasil masuk melalui Google OAuth2.');
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
@@ -198,6 +204,7 @@ export default function App() {
         credentials: 'include',
       });
       setAuthUser(null);
+      await fetchAuthStatus();
       showToast('Anda telah keluar dari sesi.');
     } catch {
       showToast('Gagal keluar dari sesi.', true);
@@ -317,12 +324,11 @@ export default function App() {
           ) : (
             <button
               type="button"
-              onClick={() => void handleConnectGoogle()}
-              disabled={connectingOAuth}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+              onClick={() => setShowLoginModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
             >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              {connectingOAuth ? 'Menghubungkan...' : 'Masuk Google'}
+              <LogIn className="h-3.5 w-3.5" />
+              Masuk
             </button>
           )}
         </div>
@@ -355,9 +361,14 @@ export default function App() {
           <AdminPanel
             authUser={authUser}
             oauthConfigured={oauthConfigured}
+            needsAdminBootstrap={needsAdminBootstrap}
             onConnectGoogle={() => void handleConnectGoogle()}
             connectingOAuth={connectingOAuth}
             oauthError={oauthError}
+            onAuthSuccess={async () => {
+              await fetchAuthStatus();
+              showToast('Berhasil masuk ke Nusantara Atlas.');
+            }}
             features={features}
             health={health}
             onRefreshFeatures={async () => {
@@ -373,6 +384,29 @@ export default function App() {
 
         {activeView === 'docs' && <DocsAndDockerView />}
       </main>
+
+      {/* Login Modal (Form Login + First-Run Admin Claim + Google OAuth2 Button) */}
+      {showLoginModal && !authUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Masuk ke Nusantara Atlas"
+        >
+          <AuthLoginCard
+            oauthConfigured={oauthConfigured}
+            needsAdminBootstrap={needsAdminBootstrap}
+            onConnectGoogle={() => void handleConnectGoogle()}
+            connectingOAuth={connectingOAuth}
+            oauthError={oauthError}
+            onAuthSuccess={async () => {
+              await fetchAuthStatus();
+              showToast('Selamat datang! Sesi Anda telah aktif sebagai Admin.');
+            }}
+            onClose={() => setShowLoginModal(false)}
+          />
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (

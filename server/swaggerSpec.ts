@@ -244,6 +244,26 @@ export const swaggerSpec = {
         },
       },
     },
+    '/api/auth/setup-admin': {
+      post: {
+        tags: ['Autentikasi OAuth2'],
+        summary: 'Klaim akun Admin pertama kali saat startup awal',
+        responses: {
+          201: { description: 'Akun admin pertama berhasil dibuat dan sesi aktif.' },
+          409: { description: 'Admin pertama sudah diklaim sebelumnya.' },
+        },
+      },
+    },
+    '/api/auth/login': {
+      post: {
+        tags: ['Autentikasi OAuth2'],
+        summary: 'Masuk dengan email dan kata sandi akun lokal / Admin',
+        responses: {
+          200: { description: 'Berhasil masuk dan sesi cookie aktif.' },
+          401: { description: 'Email atau kata sandi salah.' },
+        },
+      },
+    },
     '/api/auth/url': {
       get: {
         tags: ['Autentikasi OAuth2'],

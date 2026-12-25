@@ -6,6 +6,7 @@ import { clearAuditLogsForTest } from '../server/logger.ts';
 import {
   SESSION_COOKIE_NAME,
   createSessionForUser,
+  resetLocalAuthForTest,
   upsertGoogleUser,
 } from '../server/services/authService.ts';
 import { cacheService } from '../server/services/cacheService.ts';
@@ -15,9 +16,11 @@ describe('Nusantara Atlas 3D — Unit & Integration API Tests', () => {
   beforeEach(async () => {
     process.env['NODE_ENV'] = 'test';
     process.env['APP_URL'] = 'http://localhost:3000';
+    delete process.env['ADMIN_PASSCODE'];
     await cacheService.flushAll();
     spatialService.resetForTest();
     clearAuditLogsForTest();
+    resetLocalAuthForTest();
   });
 
   it('GET /api/health mengembalikan status sehat dan metadata sistem', async () => {
@@ -246,6 +249,64 @@ describe('Nusantara Atlas 3D — Unit & Integration API Tests', () => {
       .set('Origin', 'http://localhost:3000')
       .set('Cookie', `${SESSION_COOKIE_NAME}=${adminSid}`);
     expect(delRes.status).toBe(200);
+  });
+
+  it('Klaim admin pertama kali, penguncian bootstrap, login scrypt, dan override ADMIN_PASSCODE bekerja aman', async () => {
+    const app = createApp({ enableRateLimit: false });
+
+    const statusBefore = await request(app).get('/api/auth/status');
+    expect(statusBefore.status).toBe(200);
+    expect(statusBefore.body.needsAdminBootstrap).toBe(true);
+
+    const claimRes = await request(app)
+      .post('/api/auth/setup-admin')
+      .set('Origin', 'http://localhost:3000')
+      .send({
+        name: 'Admin Pertama',
+        email: 'admin1@nusantara.id',
+        password: 'PasswordKuat123!',
+      });
+    expect(claimRes.status).toBe(201);
+    expect(claimRes.body.user.role).toBe('admin');
+    expect(claimRes.headers['set-cookie']).toBeDefined();
+
+    // Bootstrap mengunci diri setelah diklaim
+    const secondClaim = await request(app)
+      .post('/api/auth/setup-admin')
+      .set('Origin', 'http://localhost:3000')
+      .send({
+        name: 'Penyerang',
+        email: 'attacker@nusantara.id',
+        password: 'PasswordKuat123!',
+      });
+    expect(secondClaim.status).toBe(409);
+
+    // Login ulang menggunakan kata sandi yang valid
+    const loginOk = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'http://localhost:3000')
+      .send({ email: 'admin1@nusantara.id', password: 'PasswordKuat123!' });
+    expect(loginOk.status).toBe(200);
+    expect(loginOk.body.user.role).toBe('admin');
+
+    // Kata sandi salah ditolak 401
+    const loginBad = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'http://localhost:3000')
+      .send({ email: 'admin1@nusantara.id', password: 'salah' });
+    expect(loginBad.status).toBe(401);
+
+    // ADMIN_PASSCODE dari server env menimpa bootstrap
+    process.env['ADMIN_PASSCODE'] = 'SecretPasscode999!';
+    const statusEnv = await request(app).get('/api/auth/status');
+    expect(statusEnv.body.needsAdminBootstrap).toBe(false);
+
+    const envLogin = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'http://localhost:3000')
+      .send({ email: 'envadmin@nusantara.id', password: 'SecretPasscode999!' });
+    expect(envLogin.status).toBe(200);
+    expect(envLogin.body.user.role).toBe('admin');
   });
 
   it('Rate limiting memblokir burst permintaan berlebih dengan 429 RATE_LIMIT_EXCEEDED', async () => {
