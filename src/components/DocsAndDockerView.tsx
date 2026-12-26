@@ -60,10 +60,10 @@ export function DocsAndDockerView({ embedded = false }: DocsAndDockerViewProps) 
             <h2 className="text-base font-bold text-slate-900">Optimasi PostGIS & osm2pgsql</h2>
           </div>
           <p className="mt-2 text-xs leading-relaxed text-slate-600">
-            Skrip <code className="font-mono text-slate-800">scripts/osm2pgsql-indonesia.sh</code> menggunakan konfigurasi Lua Flex Output (<code className="font-mono text-slate-800">scripts/indonesia-flex.lua</code>) untuk mengekspor berkas <code className="font-mono text-slate-800">indonesia.osm.pbf</code> langsung ke tabel <code className="font-mono text-slate-800">spatial_features</code> terindeks GIST & GIN Trigram.
+            Skrip <code className="font-mono text-slate-800">scripts/osm2pgsql-indonesia.sh</code> menggunakan konfigurasi Lua Flex Output (<code className="font-mono text-slate-800">scripts/indonesia-flex.lua</code>) untuk mengekspor <code className="font-mono text-slate-800">indonesia.osm.pbf</code> ke tabel <code className="font-mono text-slate-800">spatial_features</code> (GIST/GIN) dan graf jalan <code className="font-mono text-slate-800">road_edges</code> untuk perutean <code className="font-mono text-slate-800">pgRouting</code> (<code className="font-mono text-slate-800">pgr_dijkstra</code>).
           </p>
           <pre className="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800">
-{`# Jalankan impor & optimasi PostGIS
+{`# Jalankan impor & optimasi PostGIS + pgRouting
 chmod +x scripts/osm2pgsql-indonesia.sh
 ./scripts/osm2pgsql-indonesia.sh data/indonesia.osm.pbf`}
           </pre>
@@ -75,7 +75,7 @@ chmod +x scripts/osm2pgsql-indonesia.sh
             <h2 className="text-base font-bold text-slate-900">Deployment Docker Multi-Layanan</h2>
           </div>
           <p className="mt-2 text-xs leading-relaxed text-slate-600">
-            Bundel <code className="font-mono text-slate-800">docker-compose.yml</code> menjalankan kontainer aplikasi Node/Express, database PostGIS 16-3.4, serta Redis 7 dengan kebijakan memori LRU untuk mendukung ribuan pengguna bersamaan.
+            Bundel <code className="font-mono text-slate-800">docker-compose.yml</code> menjalankan kontainer aplikasi Node/Express, database PostGIS 16 + pgRouting, serta Redis 7 dengan kebijakan memori LRU untuk mendukung ribuan pengguna bersamaan.
           </p>
           <pre className="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800">
 {`# Salin env dan jalankan stack produksi

@@ -85,11 +85,26 @@ function osm2pgsql.process_node(object)
     })
 end
 
+local road_edges = osm2pgsql.define_table({
+    name = 'road_edges',
+    ids = { type = 'way', id_column = 'osm_way_id' },
+    columns = {
+        { column = 'osm_id', type = 'text' },
+        { column = 'name', type = 'text' },
+        { column = 'highway', type = 'text' },
+        { column = 'is_toll', type = 'boolean' },
+        { column = 'allow_car', type = 'boolean' },
+        { column = 'allow_motorcycle', type = 'boolean' },
+        { column = 'allow_walking', type = 'boolean' },
+        { column = 'geom', type = 'linestring', projection = 4326 }
+    }
+})
+
 function osm2pgsql.process_way(object)
     local name = object.tags.name
-    if not name then return end
+    if not name and not object.tags.highway then return end
 
-    if object.is_closed and (object.tags.building or object.tags.leisure or object.tags.landuse) then
+    if object.is_closed and name and (object.tags.building or object.tags.leisure or object.tags.landuse) then
         local cat, subcat = classify_category(object.tags)
         if not cat then cat, subcat = 'komersial', 'bangunan' end
         local layer = (cat == 'ruang_hijau') and 'green_spaces' or 'buildings_3d'
@@ -113,24 +128,44 @@ function osm2pgsql.process_way(object)
             updated_at = os.date('!%Y-%m-%dT%H:%M:%SZ')
         })
     elseif object.tags.highway then
-        spatial_features:insert({
-            id = 'way-' .. tostring(object.id),
+        local hw = object.tags.highway
+        local road_name = name or ('Jalan ' .. hw)
+        local is_toll = (hw == 'motorway' or hw == 'motorway_link' or object.tags.toll == 'yes')
+        local allow_car = (hw ~= 'footway' and hw ~= 'pedestrian' and hw ~= 'steps' and hw ~= 'cycleway')
+        local allow_moto = (not is_toll and hw ~= 'footway' and hw ~= 'pedestrian' and hw ~= 'steps')
+        local allow_walk = (not is_toll)
+
+        road_edges:insert({
             osm_id = 'way/' .. tostring(object.id),
-            name = name,
-            category = 'infrastruktur',
-            subcategory = object.tags.highway,
-            layer = 'roads',
-            geometry_type = 'LineString',
-            geom = object:as_linestring(),
-            height_meters = 0,
-            levels = 0,
-            province = object.tags['addr:province'] or 'Indonesia',
-            city = object.tags['addr:city'] or 'Nusantara',
-            address = '',
-            description = '',
-            tags = object.tags,
-            updated_by = 'osm2pgsql-import',
-            updated_at = os.date('!%Y-%m-%dT%H:%M:%SZ')
+            name = road_name,
+            highway = hw,
+            is_toll = is_toll,
+            allow_car = allow_car,
+            allow_motorcycle = allow_moto,
+            allow_walking = allow_walk,
+            geom = object:as_linestring()
         })
+
+        if name then
+            spatial_features:insert({
+                id = 'way-' .. tostring(object.id),
+                osm_id = 'way/' .. tostring(object.id),
+                name = name,
+                category = 'infrastruktur',
+                subcategory = hw,
+                layer = 'roads',
+                geometry_type = 'LineString',
+                geom = object:as_linestring(),
+                height_meters = 0,
+                levels = 0,
+                province = object.tags['addr:province'] or 'Indonesia',
+                city = object.tags['addr:city'] or 'Nusantara',
+                address = '',
+                description = '',
+                tags = object.tags,
+                updated_by = 'osm2pgsql-import',
+                updated_at = os.date('!%Y-%m-%dT%H:%M:%SZ')
+            })
+        end
     end
 end

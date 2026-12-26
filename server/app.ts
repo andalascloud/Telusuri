@@ -3,7 +3,12 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import rateLimit from 'express-rate-limit';
 import swaggerUi from 'swagger-ui-express';
 import { z } from 'zod';
-import type { SpatialCategory, SpatialLayerType, UserRole } from '../shared/types.ts';
+import type {
+  RouteTravelMode,
+  SpatialCategory,
+  SpatialLayerType,
+  UserRole,
+} from '../shared/types.ts';
 import {
   ValidationError,
   errorHandler,
@@ -35,6 +40,7 @@ import {
   upsertGoogleUser,
 } from './services/authService.ts';
 import { cacheService } from './services/cacheService.ts';
+import { routingService } from './services/routingService.ts';
 import { buildShapefileZipBuffer } from './services/shapefileExport.ts';
 import { spatialService } from './services/spatialService.ts';
 import { swaggerSpec } from './swaggerSpec.ts';
@@ -120,6 +126,18 @@ const createUserByAdminSchema = z.object({
   email: z.string().trim().email('Format email tidak valid'),
   role: z.enum(['admin', 'kontributor', 'viewer']),
   password: z.string().min(8, 'Kata sandi minimal 8 karakter').max(128),
+});
+
+const waypointSchema = z.object({
+  lng: z.number().min(-180, 'Bujur minimal -180').max(180, 'Bujur maksimal 180'),
+  lat: z.number().min(-90, 'Lintang minimal -90').max(90, 'Lintang maksimal 90'),
+  label: z.string().trim().max(160).optional(),
+});
+
+const calculateRouteSchema = z.object({
+  origin: waypointSchema,
+  destination: waypointSchema,
+  mode: z.enum(['car', 'motorcycle', 'walking']).default('car'),
 });
 
 function parseBboxParam(raw: unknown): [number, number, number, number] | undefined {
@@ -676,6 +694,35 @@ export function createApp(options?: { enableRateLimit?: boolean }) {
       }
     },
   );
+
+  // === PGROUTING NAVIGATION & TURN-BY-TURN ===
+  app.post('/api/routing/calculate', apiLimiter, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const parsed = calculateRouteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new ValidationError(parsed.error.issues.map((i) => i.message).join('; '));
+      }
+
+      const route = await routingService.calculateRoute({
+        origin: {
+          lng: parsed.data.origin.lng,
+          lat: parsed.data.origin.lat,
+          label: parsed.data.origin.label,
+        },
+        destination: {
+          lng: parsed.data.destination.lng,
+          lat: parsed.data.destination.lat,
+          label: parsed.data.destination.label,
+        },
+        mode: parsed.data.mode as RouteTravelMode,
+      });
+
+      res.setHeader('X-Cache', route.cacheHit ? 'HIT' : 'MISS');
+      res.json(route);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // === EXPORT GEOJSON & SHAPEFILE ===
   app.get('/api/export/geojson', exportLimiter, async (req: AuthenticatedRequest, res, next) => {

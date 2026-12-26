@@ -19,6 +19,7 @@ export const swaggerSpec = {
     { name: 'Kesehatan Sistem', description: 'Status runtime PostGIS, Redis, dan layanan.' },
     { name: 'Vector Tiles (MVT)', description: 'Rendering tile protobuf Mapbox Vector Tile dari PostGIS.' },
     { name: 'Lokasi & Spasial', description: 'Pencarian lokasi, filter kategori, dan CRUD fitur spasial.' },
+    { name: 'Navigasi & Perutean', description: 'Kalkulasi rute pgRouting PostGIS lokal dengan petunjuk belokan turn-by-turn.' },
     { name: 'Ekspor Data', description: 'Unduh dataset terfilter ke format GeoJSON dan ESRI Shapefile.' },
     { name: 'Autentikasi OAuth2', description: 'Alur Google OAuth2 Authorization Code + PKCE dan sesi.' },
     { name: 'Administrasi & Audit', description: 'Manajemen peran pengguna, jejak audit Winston, dan cache Redis.' },
@@ -211,6 +212,46 @@ export const swaggerSpec = {
         responses: {
           201: { description: 'Fitur spasial baru berhasil disimpan.' },
           401: { description: 'Autentikasi diperlukan.' },
+        },
+      },
+    },
+    '/api/routing/calculate': {
+      post: {
+        tags: ['Navigasi & Perutean'],
+        summary: 'Menghitung rute navigasi dan instruksi belokan berbasis pgRouting PostGIS',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['origin', 'destination'],
+                properties: {
+                  origin: {
+                    type: 'object',
+                    properties: {
+                      lng: { type: 'number', example: 106.827153 },
+                      lat: { type: 'number', example: -6.175392 },
+                      label: { type: 'string', example: 'Monumen Nasional (Monas)' },
+                    },
+                  },
+                  destination: {
+                    type: 'object',
+                    properties: {
+                      lng: { type: 'number', example: 106.80205 },
+                      lat: { type: 'number', example: -6.21862 },
+                      label: { type: 'string', example: 'Stadion Utama Gelora Bung Karno' },
+                    },
+                  },
+                  mode: { type: 'string', enum: ['car', 'motorcycle', 'walking'], default: 'car' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Geometri rute GeoJSON, estimasi jarak & waktu, serta langkah belokan.' },
+          400: { description: 'Koordinat atau moda perjalanan tidak valid.' },
         },
       },
     },

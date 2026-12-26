@@ -112,3 +112,53 @@ export const CATEGORY_COLORS: Record<SpatialCategory, string> = {
   infrastruktur: '#475569',
   ruang_hijau: '#059669',
 };
+
+export type RouteTravelMode = 'car' | 'motorcycle' | 'walking';
+
+export type RouteManeuverType =
+  | 'depart'
+  | 'straight'
+  | 'slight_left'
+  | 'left'
+  | 'sharp_left'
+  | 'slight_right'
+  | 'right'
+  | 'sharp_right'
+  | 'arrive';
+
+export interface RouteWaypoint {
+  lng: number;
+  lat: number;
+  label?: string;
+}
+
+export interface RouteStepInstruction {
+  index: number;
+  maneuver: RouteManeuverType;
+  instruction: string;
+  roadName: string;
+  distanceMeters: number;
+  durationSeconds: number;
+  coordinate: [number, number];
+}
+
+export interface RouteCalculationResult {
+  engine: 'pgrouting_postgis' | 'local_road_graph';
+  mode: RouteTravelMode;
+  origin: RouteWaypoint;
+  destination: RouteWaypoint;
+  distanceMeters: number;
+  durationSeconds: number;
+  geometry: {
+    type: 'LineString';
+    coordinates: [number, number][];
+  };
+  steps: RouteStepInstruction[];
+  cacheHit: boolean;
+}
+
+export const TRAVEL_MODE_LABELS_ID: Record<RouteTravelMode, string> = {
+  car: 'Mobil',
+  motorcycle: 'Motor / Sepeda',
+  walking: 'Jalan Kaki',
+};

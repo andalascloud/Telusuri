@@ -309,6 +309,75 @@ describe('Nusantara Atlas 3D — Unit & Integration API Tests', () => {
     expect(envLogin.body.user.role).toBe('admin');
   });
 
+  it('POST /api/routing/calculate menghitung rute pgRouting, beda jalur tol per moda, instruksi belokan, dan cache', async () => {
+    const app = createApp({ enableRateLimit: false });
+
+    // 1. Mobil dari Bandara Ngurah Rai ke GWK (melewati Tol Bali Mandara)
+    const carRoute = await request(app)
+      .post('/api/routing/calculate')
+      .send({
+        origin: { lng: 115.16717, lat: -8.74817, label: 'Bandara Ngurah Rai' },
+        destination: { lng: 115.16679, lat: -8.81042, label: 'GWK Bali' },
+        mode: 'car',
+      });
+    expect(carRoute.status).toBe(200);
+    expect(carRoute.headers['x-cache']).toBe('MISS');
+    expect(carRoute.body.geometry.type).toBe('LineString');
+    expect(carRoute.body.geometry.coordinates.length).toBeGreaterThanOrEqual(2);
+    expect(carRoute.body.distanceMeters).toBeGreaterThan(1000);
+    expect(carRoute.body.durationSeconds).toBeGreaterThan(60);
+    expect(carRoute.body.steps.length).toBeGreaterThanOrEqual(2);
+    expect(carRoute.body.steps[0].maneuver).toBe('depart');
+    expect(carRoute.body.steps[carRoute.body.steps.length - 1].maneuver).toBe('arrive');
+
+    // Cache HIT pada kueri identik
+    const carCached = await request(app)
+      .post('/api/routing/calculate')
+      .send({
+        origin: { lng: 115.16717, lat: -8.74817, label: 'Bandara Ngurah Rai' },
+        destination: { lng: 115.16679, lat: -8.81042, label: 'GWK Bali' },
+        mode: 'car',
+      });
+    expect(carCached.status).toBe(200);
+    expect(carCached.headers['x-cache']).toBe('HIT');
+
+    // 2. Motor/Sepeda menghindari Jalan Tol Bali Mandara dan melewati Jl. By Pass Ngurah Rai / Jimbaran
+    const motoRoute = await request(app)
+      .post('/api/routing/calculate')
+      .send({
+        origin: { lng: 115.16717, lat: -8.74817, label: 'Bandara Ngurah Rai' },
+        destination: { lng: 115.16679, lat: -8.81042, label: 'GWK Bali' },
+        mode: 'motorcycle',
+      });
+    expect(motoRoute.status).toBe(200);
+    expect(
+      motoRoute.body.steps.some((s: { roadName: string }) => s.roadName.includes('Tol Bali Mandara')),
+    ).toBe(false);
+
+    // 3. Jalan kaki menghasilkan durasi lebih lama dari motor/mobil
+    const walkRoute = await request(app)
+      .post('/api/routing/calculate')
+      .send({
+        origin: { lng: 106.82715, lat: -6.17539, label: 'Monas' },
+        destination: { lng: 106.82301, lat: -6.19312, label: 'Bundaran HI' },
+        mode: 'walking',
+      });
+    expect(walkRoute.status).toBe(200);
+    expect(walkRoute.body.mode).toBe('walking');
+    expect(walkRoute.body.durationSeconds).toBeGreaterThan(300);
+
+    // 4. Koordinat di luar rentang WGS84 ditolak 400 VALIDATION_ERROR
+    const badRoute = await request(app)
+      .post('/api/routing/calculate')
+      .send({
+        origin: { lng: 250, lat: -6.17 },
+        destination: { lng: 106.82, lat: -6.19 },
+        mode: 'car',
+      });
+    expect(badRoute.status).toBe(400);
+    expect(badRoute.body.code).toBe('VALIDATION_ERROR');
+  });
+
   it('Rate limiting memblokir burst permintaan berlebih dengan 429 RATE_LIMIT_EXCEEDED', async () => {
     process.env['RATE_LIMIT_MAX'] = '3';
     process.env['RATE_LIMIT_WINDOW_MS'] = '60000';

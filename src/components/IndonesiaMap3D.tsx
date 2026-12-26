@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
 import {
@@ -15,11 +15,16 @@ import {
   Maximize2,
   Minimize2,
   Navigation,
+  Route,
   Search,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
 import type {
+  RouteCalculationResult,
+  RouteStepInstruction,
+  RouteTravelMode,
+  RouteWaypoint,
   SpatialCategory,
   SpatialFeatureRecord,
 } from '../../shared/types.ts';
@@ -29,6 +34,11 @@ import {
   INDONESIA_CITY_PRESETS,
   type CityPreset,
 } from '../data/indonesiaBasemap.ts';
+import {
+  RoutingPanel,
+  formatDistanceId,
+  formatDurationId,
+} from './RoutingPanel.tsx';
 
 export type MapThemePreset = 'atlas_light' | 'topo_nusantara' | 'carto_contrast' | 'night_ops';
 
@@ -118,11 +128,17 @@ interface IndonesiaMap3DProps {
   onPickCoordinate?: (lngLat: [number, number]) => void;
 }
 
+const EMPTY_ROUTE_GEOJSON: GeoJSON.FeatureCollection = {
+  type: 'FeatureCollection',
+  features: [],
+};
+
 function buildMapStyle(
   palette: StylePalette,
   categoryFilter: SpatialCategory | 'all',
   extrusionScale: number,
   visibility: LayerVisibilityState,
+  routeGeoJson: GeoJSON.FeatureCollection,
 ): StyleSpecification {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const tileUrl = `${origin}/api/tiles/{z}/{x}/{y}.pbf?category=${encodeURIComponent(categoryFilter)}`;
@@ -162,6 +178,10 @@ function buildMapStyle(
         tiles: [tileUrl],
         minzoom: 0,
         maxzoom: 18,
+      },
+      nusantara_route: {
+        type: 'geojson',
+        data: routeGeoJson,
       },
     },
     layers: [
@@ -238,6 +258,34 @@ function buildMapStyle(
           ],
           'fill-extrusion-base': 0,
           'fill-extrusion-opacity': 0.88,
+        },
+      },
+      {
+        id: 'route-casing',
+        type: 'line',
+        source: 'nusantara_route',
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#1E3A8A',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 5, 6, 13, 9, 17, 11],
+          'line-opacity': 0.9,
+        },
+      },
+      {
+        id: 'route-line',
+        type: 'line',
+        source: 'nusantara_route',
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#3B82F6',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 5, 3.5, 13, 5.5, 17, 7],
+          'line-opacity': 1,
         },
       },
       {
@@ -319,6 +367,7 @@ export function IndonesiaMap3D({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const routeMarkersRef = useRef<maplibregl.Marker[]>([]);
   const featuresRef = useRef<SpatialFeatureRecord[]>(features);
   const onSelectFeatureRef = useRef(onSelectFeature);
 
@@ -343,11 +392,47 @@ export function IndonesiaMap3D({
     labels: true,
   });
 
+  // Routing & Turn-by-turn State
+  const [isRoutePanelOpen, setIsRoutePanelOpen] = useState<boolean>(false);
+  const [isMobileRouteSheetOpen, setIsMobileRouteSheetOpen] = useState<boolean>(false);
+  const [routeOrigin, setRouteOrigin] = useState<RouteWaypoint | null>(null);
+  const [routeDestination, setRouteDestination] = useState<RouteWaypoint | null>(null);
+  const [travelMode, setTravelMode] = useState<RouteTravelMode>('car');
+  const [routeResult, setRouteResult] = useState<RouteCalculationResult | null>(null);
+  const [isCalculatingRoute, setIsCalculatingRoute] = useState<boolean>(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [pickRouteTarget, setPickRouteTarget] = useState<'origin' | 'destination' | null>(null);
+  const [isLocatingGps, setIsLocatingGps] = useState<boolean>(false);
+  const [activeStepIndex, setActiveStepIndex] = useState<number | null>(null);
+
+  const pickRouteTargetRef = useRef<'origin' | 'destination' | null>(null);
+  const pickCoordinateModeRef = useRef<boolean>(false);
+  pickRouteTargetRef.current = pickRouteTarget;
+  pickCoordinateModeRef.current = Boolean(pickCoordinateMode);
+
+  const routeGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    if (!routeResult) return EMPTY_ROUTE_GEOJSON;
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { mode: routeResult.mode },
+          geometry: routeResult.geometry,
+        },
+      ],
+    };
+  }, [routeResult]);
+
+  const routeGeoJsonRef = useRef<GeoJSON.FeatureCollection>(routeGeoJson);
+  routeGeoJsonRef.current = routeGeoJson;
+
   const palette = STYLE_PALETTES[themePreset];
   const hasActiveFilter = Boolean(searchQuery.trim() || selectedCategory !== 'all' || selectedProvince);
 
+  // Build style without regenerating styleSpec on every routeResult tweak so setData can update smoothly
   const styleSpec = useMemo(
-    () => buildMapStyle(palette, selectedCategory, extrusionScale, visibility),
+    () => buildMapStyle(palette, selectedCategory, extrusionScale, visibility, routeGeoJsonRef.current),
     [palette, selectedCategory, extrusionScale, visibility],
   );
 
@@ -380,6 +465,7 @@ export function IndonesiaMap3D({
     });
 
     const handleLayerClick = (e: maplibregl.MapLayerMouseEvent) => {
+      if (pickRouteTargetRef.current || pickCoordinateModeRef.current) return;
       const feat = e.features?.[0];
       if (!feat) return;
       const id = String(feat.properties?.['id'] || feat.id || '');
@@ -412,38 +498,80 @@ export function IndonesiaMap3D({
       resizeObserver.disconnect();
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
+      routeMarkersRef.current.forEach((m) => m.remove());
+      routeMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
-  // Coordinate picker listener for Admin spatial creation
+  // Coordinate picker listener for Admin spatial creation OR Routing origin/destination map click
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
+    const pickingActive = Boolean(pickCoordinateMode || pickRouteTarget);
+
     const handlePick = (e: maplibregl.MapMouseEvent) => {
+      const lng = Number(e.lngLat.lng.toFixed(6));
+      const lat = Number(e.lngLat.lat.toFixed(6));
+
       if (pickCoordinateMode && onPickCoordinate) {
-        onPickCoordinate([
-          Number(e.lngLat.lng.toFixed(6)),
-          Number(e.lngLat.lat.toFixed(6)),
-        ]);
+        onPickCoordinate([lng, lat]);
+        return;
+      }
+
+      if (pickRouteTarget === 'origin') {
+        setRouteOrigin({
+          lng,
+          lat,
+          label: `Titik Peta (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        });
+        setPickRouteTarget(null);
+        setRouteError(null);
+        setIsMobileRouteSheetOpen(true);
+      } else if (pickRouteTarget === 'destination') {
+        setRouteDestination({
+          lng,
+          lat,
+          label: `Titik Peta (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        });
+        setPickRouteTarget(null);
+        setRouteError(null);
+        setIsMobileRouteSheetOpen(true);
       }
     };
-    map.getCanvas().style.cursor = pickCoordinateMode ? 'crosshair' : '';
+
+    map.getCanvas().style.cursor = pickingActive ? 'crosshair' : '';
     map.on('click', handlePick);
     return () => {
       map.off('click', handlePick);
       map.getCanvas().style.cursor = '';
     };
-  }, [pickCoordinateMode, onPickCoordinate]);
+  }, [pickCoordinateMode, onPickCoordinate, pickRouteTarget]);
 
-  // Apply style updates cleanly
+  // Apply style updates cleanly while preserving current route polyline
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     map.setStyle(styleSpec);
   }, [styleSpec]);
+
+  // Push route polyline GeoJSON updates directly without style flicker
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const applyRouteSource = () => {
+      const source = map.getSource('nusantara_route') as maplibregl.GeoJSONSource | undefined;
+      if (source) {
+        source.setData(routeGeoJson);
+      }
+    };
+    if (map.isStyleLoaded()) {
+      applyRouteSource();
+    }
+    map.once('styledata', applyRouteSource);
+  }, [routeGeoJson, styleSpec]);
 
   // Sync filtered interactive markers for fast overview & direct click selection
   useEffect(() => {
@@ -464,6 +592,27 @@ export function IndonesiaMap3D({
       el.style.backgroundColor = CATEGORY_COLORS[feat.category];
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        if (pickRouteTarget === 'origin') {
+          setRouteOrigin({
+            lng: feat.centroid[0],
+            lat: feat.centroid[1],
+            label: feat.name,
+          });
+          setPickRouteTarget(null);
+          setIsMobileRouteSheetOpen(true);
+          return;
+        }
+        if (pickRouteTarget === 'destination') {
+          setRouteDestination({
+            lng: feat.centroid[0],
+            lat: feat.centroid[1],
+            label: feat.name,
+          });
+          setPickRouteTarget(null);
+          setIsMobileRouteSheetOpen(true);
+          return;
+        }
+
         onSelectFeature(feat);
         map.flyTo({
           center: feat.centroid,
@@ -478,7 +627,216 @@ export function IndonesiaMap3D({
         .addTo(map);
       markersRef.current.push(marker);
     }
-  }, [features, selectedFeature, onSelectFeature]);
+  }, [features, selectedFeature, onSelectFeature, pickRouteTarget]);
+
+  // Render Origin (A), Destination (B), and active Step highlight markers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    routeMarkersRef.current.forEach((m) => m.remove());
+    routeMarkersRef.current = [];
+
+    const makePin = (letter: string, bgClass: string, title: string) => {
+      const el = document.createElement('div');
+      el.title = title;
+      el.className = `flex h-7 w-7 items-center justify-center rounded-full border-2 border-white text-xs font-bold text-white shadow-md ${bgClass}`;
+      el.textContent = letter;
+      return el;
+    };
+
+    if (routeOrigin) {
+      const markerA = new maplibregl.Marker({
+        element: makePin('A', 'bg-emerald-600', routeOrigin.label || 'Titik Awal'),
+      })
+        .setLngLat([routeOrigin.lng, routeOrigin.lat])
+        .addTo(map);
+      routeMarkersRef.current.push(markerA);
+    }
+
+    if (routeDestination) {
+      const markerB = new maplibregl.Marker({
+        element: makePin('B', 'bg-red-600', routeDestination.label || 'Titik Tujuan'),
+      })
+        .setLngLat([routeDestination.lng, routeDestination.lat])
+        .addTo(map);
+      routeMarkersRef.current.push(markerB);
+    }
+
+    if (routeResult && activeStepIndex !== null) {
+      const step = routeResult.steps.find((s) => s.index === activeStepIndex);
+      if (step) {
+        const ringEl = document.createElement('div');
+        ringEl.className =
+          'h-5 w-5 rounded-full border-2 border-blue-600 bg-white shadow-md ring-4 ring-blue-500/30';
+        const stepMarker = new maplibregl.Marker({ element: ringEl })
+          .setLngLat(step.coordinate)
+          .addTo(map);
+        routeMarkersRef.current.push(stepMarker);
+      }
+    }
+  }, [routeOrigin, routeDestination, routeResult, activeStepIndex]);
+
+  // Calculate route automatically when origin, destination, and mode are ready
+  useEffect(() => {
+    if (!routeOrigin || !routeDestination) {
+      setRouteResult(null);
+      return;
+    }
+
+    let cancelled = false;
+    const compute = async () => {
+      setIsCalculatingRoute(true);
+      setRouteError(null);
+      setActiveStepIndex(null);
+      try {
+        const res = await fetch('/api/routing/calculate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            origin: routeOrigin,
+            destination: routeDestination,
+            mode: travelMode,
+          }),
+        });
+        const body = (await res.json()) as RouteCalculationResult & { error?: string };
+        if (!res.ok) {
+          throw new Error(body.error || 'Gagal menghitung rute perjalanan.');
+        }
+        if (cancelled) return;
+        setRouteResult(body);
+
+        // Fit map bounds around route geometry
+        const coords = body.geometry.coordinates;
+        if (coords.length >= 2 && mapRef.current) {
+          const bounds = new maplibregl.LngLatBounds(coords[0], coords[0]);
+          for (const pt of coords) {
+            bounds.extend(pt);
+          }
+          const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
+          mapRef.current.fitBounds(bounds, {
+            padding: isDesktop
+              ? { top: 80, bottom: 80, left: 440, right: 320 }
+              : { top: 90, bottom: 260, left: 40, right: 40 },
+            pitch: 40,
+            duration: 1000,
+            maxZoom: 15.5,
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setRouteError(err instanceof Error ? err.message : 'Gagal menghitung rute.');
+        }
+      } finally {
+        if (!cancelled) {
+          setIsCalculatingRoute(false);
+        }
+      }
+    };
+
+    void compute();
+    return () => {
+      cancelled = true;
+    };
+  }, [routeOrigin, routeDestination, travelMode]);
+
+  const requestGpsOrigin = useCallback((silentIfUnavailable = false) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      if (!silentIfUnavailable) {
+        setRouteError('Peramban tidak mendukung layanan GPS. Gunakan Klik Peta atau Pilih Lokasi.');
+      }
+      return;
+    }
+
+    setIsLocatingGps(true);
+    if (!silentIfUnavailable) {
+      setRouteError(null);
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setIsLocatingGps(false);
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        setRouteOrigin({
+          lng,
+          lat,
+          label: `Lokasi Saya (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        });
+        setRouteError(null);
+      },
+      (err) => {
+        setIsLocatingGps(false);
+        if (!silentIfUnavailable) {
+          const msg =
+            err.code === err.PERMISSION_DENIED
+              ? 'Izin akses lokasi ditolak. Silakan gunakan Klik Peta atau Pilih Lokasi.'
+              : 'Gagal memperoleh koordinat GPS perangkat. Silakan pilih titik awal manual.';
+          setRouteError(msg);
+        }
+      },
+      { enableHighAccuracy: true, timeout: 6500, maximumAge: 60000 },
+    );
+  }, []);
+
+  const startRouteToFeature = (feat: SpatialFeatureRecord) => {
+    setRouteDestination({
+      lng: feat.centroid[0],
+      lat: feat.centroid[1],
+      label: feat.name,
+    });
+    setIsRoutePanelOpen(true);
+    setIsMobileRouteSheetOpen(true);
+    setIsResultsOpen(false);
+    setShowMobileLayerSheet(false);
+    onSelectFeature(null);
+    setRouteError(null);
+
+    if (!routeOrigin) {
+      requestGpsOrigin(true);
+    }
+  };
+
+  const setFeatureAsOrigin = (feat: SpatialFeatureRecord) => {
+    setRouteOrigin({
+      lng: feat.centroid[0],
+      lat: feat.centroid[1],
+      label: feat.name,
+    });
+    setIsRoutePanelOpen(true);
+    setIsMobileRouteSheetOpen(true);
+    setIsResultsOpen(false);
+    setShowMobileLayerSheet(false);
+    onSelectFeature(null);
+    setRouteError(null);
+  };
+
+  const handleSwapEndpoints = () => {
+    const prevOrigin = routeOrigin;
+    const prevDest = routeDestination;
+    setRouteOrigin(prevDest);
+    setRouteDestination(prevOrigin);
+  };
+
+  const handleClearRoute = () => {
+    setIsRoutePanelOpen(false);
+    setIsMobileRouteSheetOpen(false);
+    setRouteOrigin(null);
+    setRouteDestination(null);
+    setRouteResult(null);
+    setRouteError(null);
+    setPickRouteTarget(null);
+    setActiveStepIndex(null);
+  };
+
+  const handleSelectStep = (step: RouteStepInstruction) => {
+    setActiveStepIndex(step.index);
+    mapRef.current?.flyTo({
+      center: step.coordinate,
+      zoom: Math.max(mapRef.current.getZoom(), 14.8),
+      pitch: 52,
+      duration: 750,
+    });
+  };
 
   // Fly to selected feature from floating/mobile results list
   const flyToFeature = (feat: SpatialFeatureRecord, closeSheetOnMobile = false) => {
@@ -655,7 +1013,24 @@ export function IndonesiaMap3D({
         </div>
       )}
 
-      {/* Floating Search, Filters & Collapsible Results Stack (Top-Left over Map) */}
+      {pickRouteTarget && !pickCoordinateMode && (
+        <div className="absolute top-20 left-1/2 z-30 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-lg border border-blue-200 bg-white/95 px-4 py-2 text-xs font-medium text-blue-900 shadow-md backdrop-blur-sm">
+          <span>
+            {pickRouteTarget === 'origin'
+              ? 'Klik titik awal perjalanan di peta'
+              : 'Klik titik tujuan perjalanan di peta'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPickRouteTarget(null)}
+            className="rounded px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+          >
+            Batal
+          </button>
+        </div>
+      )}
+
+      {/* Floating Search, Routing & Collapsible Results Stack (Top-Left over Map) */}
       <div className="pointer-events-none absolute top-3 left-3 right-3 z-20 flex flex-col gap-2 md:right-auto md:w-[400px]">
         <div className="pointer-events-auto rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-md backdrop-blur-sm">
           <label htmlFor="spatial-search" className="sr-only">
@@ -706,7 +1081,36 @@ export function IndonesiaMap3D({
 
             <button
               type="button"
-              onClick={() => setIsResultsOpen((v) => !v)}
+              onClick={() => {
+                const next = !isRoutePanelOpen;
+                setIsRoutePanelOpen(next);
+                setIsMobileRouteSheetOpen(next);
+                if (next) {
+                  setIsResultsOpen(false);
+                }
+              }}
+              aria-expanded={isRoutePanelOpen}
+              aria-label="Buka perencana rute"
+              className={`inline-flex min-h-[44px] min-w-[44px] md:min-h-[38px] md:min-w-[38px] shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                isRoutePanelOpen
+                  ? 'border-blue-600 bg-blue-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Navigasi & Rute"
+            >
+              <Route className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !isResultsOpen;
+                setIsResultsOpen(next);
+                if (next) {
+                  setIsRoutePanelOpen(false);
+                  setIsMobileRouteSheetOpen(false);
+                }
+              }}
               aria-expanded={isResultsOpen}
               aria-label={isResultsOpen ? 'Tutup hasil pencarian' : 'Buka hasil pencarian'}
               className={`inline-flex min-h-[44px] md:min-h-[38px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -797,8 +1201,40 @@ export function IndonesiaMap3D({
           )}
         </div>
 
-        {/* Desktop Collapsible Search Results Dropdown Card */}
-        {isResultsOpen && (
+        {/* Desktop Routing & Turn-by-Turn Panel */}
+        {isRoutePanelOpen && (
+          <div className="pointer-events-auto hidden max-h-[calc(100vh-195px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-lg backdrop-blur-sm md:flex">
+            <RoutingPanel
+              origin={routeOrigin}
+              destination={routeDestination}
+              travelMode={travelMode}
+              onTravelModeChange={setTravelMode}
+              onRequestGpsOrigin={() => requestGpsOrigin(false)}
+              isLocatingGps={isLocatingGps}
+              onStartPickOnMap={(target) =>
+                setPickRouteTarget((prev) => (prev === target ? null : target))
+              }
+              pickTarget={pickRouteTarget}
+              onSelectPresetLocation={(target, wp) => {
+                if (target === 'origin') setRouteOrigin(wp);
+                else setRouteDestination(wp);
+                setRouteError(null);
+              }}
+              onSwapEndpoints={handleSwapEndpoints}
+              onClearRoute={handleClearRoute}
+              availableFeatures={features}
+              routeResult={routeResult}
+              isCalculating={isCalculatingRoute}
+              routeError={routeError}
+              activeStepIndex={activeStepIndex}
+              onSelectStep={handleSelectStep}
+              variant="desktop"
+            />
+          </div>
+        )}
+
+        {/* Desktop Collapsible Search Results Dropdown Card (with Rute button per row) */}
+        {isResultsOpen && !isRoutePanelOpen && (
           <div className="pointer-events-auto hidden max-h-[48vh] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-lg backdrop-blur-sm md:flex">
             <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3.5 py-2 text-xs">
               <div className="flex items-center gap-2 text-slate-700">
@@ -843,32 +1279,48 @@ export function IndonesiaMap3D({
                 features.map((feat) => {
                   const active = selectedFeature?.id === feat.id;
                   return (
-                    <button
+                    <div
                       key={feat.id}
-                      type="button"
-                      onClick={() => flyToFeature(feat)}
-                      className={`w-full px-3.5 py-2.5 text-left transition-colors ${
+                      className={`flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors ${
                         active ? 'bg-blue-50/90' : 'hover:bg-slate-50'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-sm font-semibold text-slate-900">{feat.name}</span>
-                        {feat.heightMeters > 0 && (
-                          <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-                            {feat.heightMeters}m
+                      <button
+                        type="button"
+                        onClick={() => flyToFeature(feat)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-900 truncate">
+                            {feat.name}
                           </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                        <span style={{ color: CATEGORY_COLORS[feat.category] }} className="font-medium">
-                          {CATEGORY_LABELS_ID[feat.category]}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{feat.city}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{feat.province}</span>
-                      </div>
-                    </button>
+                          {feat.heightMeters > 0 && (
+                            <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
+                              {feat.heightMeters}m
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                          <span style={{ color: CATEGORY_COLORS[feat.category] }} className="font-medium">
+                            {CATEGORY_LABELS_ID[feat.category]}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{feat.city}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{feat.province}</span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => startRouteToFeature(feat)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white whitespace-nowrap"
+                        title={`Rute ke ${feat.name}`}
+                      >
+                        <Navigation className="h-3 w-3" />
+                        Rute
+                      </button>
+                    </div>
                   );
                 })
               )}
@@ -917,7 +1369,7 @@ export function IndonesiaMap3D({
       </div>
 
       {/* Mobile Layer & Style Trigger Button (Thumb-friendly 44x44 clear of NavigationControl) */}
-      {!isResultsOpen && !selectedFeature && !showMobileLayerSheet && (
+      {!isResultsOpen && !selectedFeature && !showMobileLayerSheet && !isMobileRouteSheetOpen && (
         <button
           type="button"
           onClick={() => {
@@ -931,8 +1383,25 @@ export function IndonesiaMap3D({
         </button>
       )}
 
-      {/* Mobile Reopen Results Floating Button (when results collapsed & no sheet open) */}
-      {!isResultsOpen && !selectedFeature && !showMobileLayerSheet && (
+      {/* Mobile Reopen Route Summary Bar (when route active & sheet collapsed) */}
+      {isRoutePanelOpen && !isMobileRouteSheetOpen && !isResultsOpen && !selectedFeature && !showMobileLayerSheet && (
+        <button
+          type="button"
+          onClick={() => setIsMobileRouteSheetOpen(true)}
+          className="md:hidden fixed bottom-4 left-3 z-20 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-blue-200 bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-md"
+        >
+          <Route className="h-4 w-4" />
+          <span>
+            {routeResult
+              ? `${formatDurationId(routeResult.durationSeconds)} · ${formatDistanceId(routeResult.distanceMeters)}`
+              : 'Buka Panel Rute'}
+          </span>
+          <ChevronUp className="h-3.5 w-3.5" />
+        </button>
+      )}
+
+      {/* Mobile Reopen Results Floating Button (when results & route collapsed & no sheet open) */}
+      {!isRoutePanelOpen && !isResultsOpen && !selectedFeature && !showMobileLayerSheet && (
         <button
           type="button"
           onClick={() => setIsResultsOpen(true)}
@@ -944,8 +1413,8 @@ export function IndonesiaMap3D({
         </button>
       )}
 
-      {/* Mobile Search Results Bottom Sheet */}
-      {isResultsOpen && (
+      {/* Mobile Search Results Bottom Sheet (with Rute button per row) */}
+      {isResultsOpen && !isRoutePanelOpen && (
         <div
           className="md:hidden fixed inset-x-0 bottom-0 z-30 flex max-h-[62dvh] flex-col rounded-t-2xl border-t border-slate-200 bg-white shadow-2xl"
           role="region"
@@ -994,36 +1463,91 @@ export function IndonesiaMap3D({
               features.map((feat) => {
                 const active = selectedFeature?.id === feat.id;
                 return (
-                  <button
+                  <div
                     key={feat.id}
-                    type="button"
-                    onClick={() => flyToFeature(feat, true)}
-                    className={`min-h-[56px] w-full px-4 py-3 text-left transition-colors ${
+                    className={`flex min-h-[60px] items-center justify-between gap-2.5 px-4 py-3 transition-colors ${
                       active ? 'bg-blue-50/90' : 'active:bg-slate-50'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900">{feat.name}</span>
-                      {feat.heightMeters > 0 && (
-                        <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-                          {feat.heightMeters}m
+                    <button
+                      type="button"
+                      onClick={() => flyToFeature(feat, true)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-semibold text-slate-900 truncate">
+                          {feat.name}
                         </span>
-                      )}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                      <span style={{ color: CATEGORY_COLORS[feat.category] }} className="font-medium">
-                        {CATEGORY_LABELS_ID[feat.category]}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{feat.city}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{feat.province}</span>
-                    </div>
-                  </button>
+                        {feat.heightMeters > 0 && (
+                          <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
+                            {feat.heightMeters}m
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                        <span style={{ color: CATEGORY_COLORS[feat.category] }} className="font-medium">
+                          {CATEGORY_LABELS_ID[feat.category]}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{feat.city}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{feat.province}</span>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => startRouteToFeature(feat)}
+                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 active:bg-blue-600 active:text-white whitespace-nowrap"
+                      aria-label={`Rute ke ${feat.name}`}
+                    >
+                      <Navigation className="h-3.5 w-3.5" />
+                      Rute
+                    </button>
+                  </div>
                 );
               })
             )}
           </div>
+        </div>
+      )}
+
+      {/* Mobile Routing & Turn-by-Turn Bottom Sheet */}
+      {isRoutePanelOpen && isMobileRouteSheetOpen && (
+        <div
+          className="md:hidden fixed inset-x-0 bottom-0 z-30 flex max-h-[62dvh] flex-col overflow-hidden rounded-t-2xl border-t border-slate-200 bg-white shadow-2xl"
+          role="region"
+          aria-label="Panel navigasi rute dan petunjuk belokan"
+        >
+          <div className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-slate-300" />
+          <RoutingPanel
+            origin={routeOrigin}
+            destination={routeDestination}
+            travelMode={travelMode}
+            onTravelModeChange={setTravelMode}
+            onRequestGpsOrigin={() => requestGpsOrigin(false)}
+            isLocatingGps={isLocatingGps}
+            onStartPickOnMap={(target) => {
+              setPickRouteTarget((prev) => (prev === target ? null : target));
+              setIsMobileRouteSheetOpen(false);
+            }}
+            pickTarget={pickRouteTarget}
+            onSelectPresetLocation={(target, wp) => {
+              if (target === 'origin') setRouteOrigin(wp);
+              else setRouteDestination(wp);
+              setRouteError(null);
+            }}
+            onSwapEndpoints={handleSwapEndpoints}
+            onClearRoute={handleClearRoute}
+            availableFeatures={features}
+            routeResult={routeResult}
+            isCalculating={isCalculatingRoute}
+            routeError={routeError}
+            activeStepIndex={activeStepIndex}
+            onSelectStep={handleSelectStep}
+            variant="mobile"
+            onCollapseMobile={() => setIsMobileRouteSheetOpen(false)}
+          />
         </div>
       )}
 
@@ -1053,7 +1577,7 @@ export function IndonesiaMap3D({
         </div>
       )}
 
-      {/* Selected Feature Detail Drawer (Desktop Bottom-Left Card / Mobile Bottom Sheet) */}
+      {/* Selected Feature Detail Drawer (Desktop Bottom-Left Card / Mobile Bottom Sheet with Rute CTA) */}
       {selectedFeature && (
         <div className="fixed inset-x-0 bottom-0 z-40 rounded-t-2xl border-t border-slate-200 bg-white px-4 pt-2 pb-6 shadow-2xl md:absolute md:inset-x-auto md:bottom-10 md:left-3 md:z-20 md:w-80 md:rounded-xl md:border md:bg-white/95 md:p-4 md:shadow-md md:backdrop-blur-sm">
           <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-slate-300 md:hidden" />
@@ -1096,6 +1620,25 @@ export function IndonesiaMap3D({
                 {selectedFeature.osmId}
               </span>
             </div>
+          </div>
+
+          {/* Direct Routing Buttons for Clicked Point / Building */}
+          <div className="mt-3.5 flex items-center gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={() => startRouteToFeature(selectedFeature)}
+              className="inline-flex min-h-[44px] md:min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
+            >
+              <Navigation className="h-3.5 w-3.5" />
+              Rute ke Sini
+            </button>
+            <button
+              type="button"
+              onClick={() => setFeatureAsOrigin(selectedFeature)}
+              className="inline-flex min-h-[44px] md:min-h-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+            >
+              Jadikan Asal
+            </button>
           </div>
         </div>
       )}
