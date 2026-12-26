@@ -8,11 +8,10 @@ import type {
 } from '../shared/types.ts';
 import { AdminPanel } from './components/AdminPanel.tsx';
 import { AuthLoginCard } from './components/AuthLoginCard.tsx';
-import { DocsAndDockerView } from './components/DocsAndDockerView.tsx';
 import { IndonesiaMap3D } from './components/IndonesiaMap3D.tsx';
 import { isTrustedOAuthOrigin } from './lib/oauthClient.ts';
 
-type AppView = 'map' | 'admin' | 'docs';
+type AppView = 'map' | 'admin';
 
 interface AuthUser {
   id: string;
@@ -136,6 +135,12 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [fetchLocations]);
 
+  useEffect(() => {
+    if (activeView === 'admin' && authUser?.role !== 'admin') {
+      setActiveView('map');
+    }
+  }, [activeView, authUser]);
+
   // Listen for Google OAuth2 popup completion message (strict exact same-origin check)
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -249,23 +254,23 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-8 border-b border-slate-200 bg-white px-6">
+      {/* Strict 3-Zone Top Bar Contract (56px mobile / 64px desktop) */}
+      <header className="sticky top-0 z-30 flex h-14 md:h-16 items-center justify-between gap-3 md:gap-8 border-b border-slate-200 bg-white px-3.5 sm:px-6">
         {/* Zone 1: Single text element wordmark */}
         <button
           type="button"
           onClick={() => setActiveView('map')}
-          className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 min-h-[44px] md:min-h-0 flex items-center"
         >
           Nusantara Atlas
         </button>
 
         {/* Zone 2: Concise single-line navigation links */}
-        <nav className="flex items-center gap-6 text-sm font-medium text-slate-600">
+        <nav className="flex items-center gap-4 md:gap-6 text-sm font-medium text-slate-600">
           <button
             type="button"
             onClick={() => setActiveView('map')}
-            className={`transition-colors whitespace-nowrap shrink-0 ${
+            className={`min-h-[44px] md:min-h-0 flex items-center transition-colors whitespace-nowrap shrink-0 ${
               activeView === 'map'
                 ? 'font-semibold text-blue-600 underline decoration-2 underline-offset-8'
                 : 'hover:text-slate-900'
@@ -273,49 +278,32 @@ export default function App() {
           >
             Peta 3D
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveView('admin')}
-            className={`transition-colors whitespace-nowrap shrink-0 ${
-              activeView === 'admin'
-                ? 'font-semibold text-blue-600 underline decoration-2 underline-offset-8'
-                : 'hover:text-slate-900'
-            }`}
-          >
-            Panel Admin
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView('docs')}
-            className={`transition-colors whitespace-nowrap shrink-0 ${
-              activeView === 'docs'
-                ? 'font-semibold text-blue-600 underline decoration-2 underline-offset-8'
-                : 'hover:text-slate-900'
-            }`}
-          >
-            API & Docker
-          </button>
-          <a
-            href="/api/docs"
-            target="_blank"
-            rel="noreferrer"
-            className="hidden sm:inline-block transition-colors hover:text-slate-900 whitespace-nowrap shrink-0"
-          >
-            Swagger
-          </a>
+          {authUser?.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setActiveView('admin')}
+              className={`min-h-[44px] md:min-h-0 flex items-center transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'admin'
+                  ? 'font-semibold text-blue-600 underline decoration-2 underline-offset-8'
+                  : 'hover:text-slate-900'
+              }`}
+            >
+              Panel Admin
+            </button>
+          )}
         </nav>
 
         {/* Zone 3: 1 primary action */}
         <div className="flex items-center gap-3 shrink-0">
           {authUser ? (
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3">
               <span className="hidden md:inline text-xs font-medium text-slate-600 whitespace-nowrap">
                 {authUser.name} · {authUser.role}
               </span>
               <button
                 type="button"
                 onClick={() => void handleLogout()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 Keluar
@@ -325,7 +313,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowLoginModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 sm:px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
             >
               <LogIn className="h-3.5 w-3.5" />
               Masuk
@@ -357,7 +345,7 @@ export default function App() {
           />
         )}
 
-        {activeView === 'admin' && (
+        {activeView === 'admin' && authUser?.role === 'admin' && (
           <AdminPanel
             authUser={authUser}
             oauthConfigured={oauthConfigured}
@@ -381,8 +369,6 @@ export default function App() {
             onNotify={showToast}
           />
         )}
-
-        {activeView === 'docs' && <DocsAndDockerView />}
       </main>
 
       {/* Login Modal (Form Login + First-Run Admin Claim + Google OAuth2 Button) */}
@@ -412,7 +398,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed right-6 bottom-6 z-50 rounded-lg border px-4 py-2.5 text-xs font-medium shadow-md ${
+          className={`fixed right-4 left-4 bottom-20 sm:left-auto sm:right-6 sm:bottom-6 z-50 rounded-lg border px-4 py-2.5 text-xs font-medium shadow-md ${
             toast.isError
               ? 'border-red-200 bg-red-50 text-red-800'
               : 'border-slate-200 bg-white text-slate-900'

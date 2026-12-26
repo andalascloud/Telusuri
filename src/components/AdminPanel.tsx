@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  BookOpen,
   Database,
   Edit3,
   MapPin,
@@ -21,6 +22,7 @@ import type {
 } from '../../shared/types.ts';
 import { CATEGORY_LABELS_ID } from '../../shared/types.ts';
 import { AuthLoginCard } from './AuthLoginCard.tsx';
+import { DocsAndDockerView } from './DocsAndDockerView.tsx';
 
 interface AuthUser {
   id: string;
@@ -47,7 +49,7 @@ interface AdminPanelProps {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-type AdminTab = 'spatial' | 'users' | 'audit' | 'cache';
+type AdminTab = 'spatial' | 'users' | 'audit' | 'cache' | 'docs';
 
 export function AdminPanel({
   authUser,
@@ -326,21 +328,21 @@ export function AdminPanel({
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-8">
+    <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-8">
       {/* Header & Top Metrics */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-6">
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Panel Manajemen Spasial & Sistem</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">Panel Manajemen Spasial & Sistem</h1>
           <p className="mt-1 text-sm text-slate-500">
             Masuk sebagai <span className="font-medium text-slate-800">{authUser.email}</span> · Peran{' '}
             <span className="font-semibold text-blue-700 uppercase">{authUser.role}</span>
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={() => void loadAdminResources()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingAdminData ? 'animate-spin' : ''}`} />
             Muat Ulang
@@ -349,7 +351,7 @@ export function AdminPanel({
             <button
               type="button"
               onClick={openCreateForm}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+              className="inline-flex min-h-[44px] md:min-h-0 items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
               Tambah Fitur Spasial
@@ -402,11 +404,11 @@ export function AdminPanel({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="mt-6 flex flex-wrap gap-1.5 border-b border-slate-200 pb-3">
+      <div className="mt-6 flex gap-1.5 overflow-x-auto border-b border-slate-200 pb-3">
         <button
           type="button"
           onClick={() => setActiveTab('spatial')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+          className={`inline-flex min-h-[44px] md:min-h-0 shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
             activeTab === 'spatial'
               ? 'bg-blue-600 text-white'
               : 'bg-white text-slate-600 hover:bg-slate-100'
@@ -421,7 +423,7 @@ export function AdminPanel({
             <button
               type="button"
               onClick={() => setActiveTab('users')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[44px] md:min-h-0 shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 activeTab === 'users'
                   ? 'bg-blue-600 text-white'
                   : 'bg-white text-slate-600 hover:bg-slate-100'
@@ -433,7 +435,7 @@ export function AdminPanel({
             <button
               type="button"
               onClick={() => setActiveTab('audit')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[44px] md:min-h-0 shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 activeTab === 'audit'
                   ? 'bg-blue-600 text-white'
                   : 'bg-white text-slate-600 hover:bg-slate-100'
@@ -448,7 +450,7 @@ export function AdminPanel({
         <button
           type="button"
           onClick={() => setActiveTab('cache')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+          className={`inline-flex min-h-[44px] md:min-h-0 shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
             activeTab === 'cache'
               ? 'bg-blue-600 text-white'
               : 'bg-white text-slate-600 hover:bg-slate-100'
@@ -457,6 +459,21 @@ export function AdminPanel({
           <Database className="h-3.5 w-3.5" />
           Cache Redis & Performa
         </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('docs')}
+            className={`inline-flex min-h-[44px] md:min-h-0 shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'docs'
+                ? 'bg-blue-600 text-white'
+                : 'bg-white text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            API, Swagger & Docker
+          </button>
+        )}
       </div>
 
       {/* Create / Edit Modal Drawer */}
@@ -639,20 +656,20 @@ export function AdminPanel({
                         <button
                           type="button"
                           onClick={() => openEditForm(feat)}
-                          className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-blue-600"
+                          className="rounded p-2.5 md:p-1 text-slate-500 hover:bg-slate-100 hover:text-blue-600"
                           title="Sunting fitur"
                         >
-                          <Edit3 className="h-3.5 w-3.5" />
+                          <Edit3 className="h-4 w-4 md:h-3.5 md:w-3.5" />
                         </button>
                       )}
                       {isAdmin && (
                         <button
                           type="button"
                           onClick={() => void handleDeleteFeature(feat.id, feat.name)}
-                          className="rounded p-1 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                          className="rounded p-2.5 md:p-1 text-slate-500 hover:bg-red-50 hover:text-red-600"
                           title="Hapus fitur"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4 md:h-3.5 md:w-3.5" />
                         </button>
                       )}
                     </div>
@@ -872,6 +889,8 @@ export function AdminPanel({
           </div>
         </div>
       )}
+      {/* TAB 5: API, SWAGGER & DOCKER */}
+      {activeTab === 'docs' && isAdmin && <DocsAndDockerView embedded />}
     </div>
   );
 }

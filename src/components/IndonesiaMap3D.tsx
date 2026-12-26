@@ -2,12 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
 import {
+  ChevronDown,
+  ChevronUp,
   Compass,
   Download,
   Eye,
   EyeOff,
   Filter,
   Layers,
+  List,
   MapPin,
   Maximize2,
   Minimize2,
@@ -19,7 +22,6 @@ import {
 import type {
   SpatialCategory,
   SpatialFeatureRecord,
-  SpatialLayerType,
 } from '../../shared/types.ts';
 import { CATEGORY_COLORS, CATEGORY_LABELS_ID } from '../../shared/types.ts';
 import {
@@ -317,12 +319,22 @@ export function IndonesiaMap3D({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const featuresRef = useRef<SpatialFeatureRecord[]>(features);
+  const onSelectFeatureRef = useRef(onSelectFeature);
+
+  featuresRef.current = features;
+  onSelectFeatureRef.current = onSelectFeature;
 
   const [themePreset, setThemePreset] = useState<MapThemePreset>('atlas_light');
   const [extrusionScale, setExtrusionScale] = useState<number>(1.0);
   const [pitch, setPitch] = useState<number>(45);
   const [cameraHud, setCameraHud] = useState({ lng: 117.5, lat: -2.5, zoom: 4.3, bearing: 0 });
-  const [showLayerPanel, setShowLayerPanel] = useState<boolean>(true);
+  const [showLayerPanel, setShowLayerPanel] = useState<boolean>(false);
+  const [showMobileLayerSheet, setShowMobileLayerSheet] = useState<boolean>(false);
+  const [isResultsOpen, setIsResultsOpen] = useState<boolean>(false);
+  const [showFilters, setShowFilters] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
   const [visibility, setVisibility] = useState<LayerVisibilityState>({
     buildings_3d: true,
     poi: true,
@@ -332,13 +344,14 @@ export function IndonesiaMap3D({
   });
 
   const palette = STYLE_PALETTES[themePreset];
+  const hasActiveFilter = Boolean(searchQuery.trim() || selectedCategory !== 'all' || selectedProvince);
 
   const styleSpec = useMemo(
     () => buildMapStyle(palette, selectedCategory, extrusionScale, visibility),
     [palette, selectedCategory, extrusionScale, visibility],
   );
 
-  // Initialize MapLibre GL JS
+  // Initialize MapLibre GL JS on full-bleed viewport
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const map = new maplibregl.Map({
@@ -370,9 +383,9 @@ export function IndonesiaMap3D({
       const feat = e.features?.[0];
       if (!feat) return;
       const id = String(feat.properties?.['id'] || feat.id || '');
-      const matched = features.find((f) => f.id === id);
+      const matched = featuresRef.current.find((f) => f.id === id);
       if (matched) {
-        onSelectFeature(matched);
+        onSelectFeatureRef.current(matched);
       }
     };
 
@@ -390,7 +403,13 @@ export function IndonesiaMap3D({
 
     mapRef.current = map;
 
+    const resizeObserver = new ResizeObserver(() => {
+      map.resize();
+    });
+    resizeObserver.observe(containerRef.current);
+
     return () => {
+      resizeObserver.disconnect();
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
       map.remove();
@@ -437,6 +456,7 @@ export function IndonesiaMap3D({
       const el = document.createElement('button');
       el.type = 'button';
       el.title = feat.name;
+      el.setAttribute('aria-label', feat.name);
       const isSelected = selectedFeature?.id === feat.id;
       el.className = `w-3.5 h-3.5 rounded-full border-2 border-white shadow-sm transition-transform ${
         isSelected ? 'scale-150 ring-2 ring-blue-600' : 'hover:scale-125'
@@ -460,9 +480,12 @@ export function IndonesiaMap3D({
     }
   }, [features, selectedFeature, onSelectFeature]);
 
-  // Fly to selected feature when clicked from sidebar list
-  const flyToFeature = (feat: SpatialFeatureRecord) => {
+  // Fly to selected feature from floating/mobile results list
+  const flyToFeature = (feat: SpatialFeatureRecord, closeSheetOnMobile = false) => {
     onSelectFeature(feat);
+    if (closeSheetOnMobile) {
+      setIsResultsOpen(false);
+    }
     mapRef.current?.flyTo({
       center: feat.centroid,
       zoom: feat.geometryType === 'Polygon' ? 15.2 : 14.2,
@@ -490,343 +513,596 @@ export function IndonesiaMap3D({
     mapRef.current?.easeTo({ pitch: val, duration: 150 });
   };
 
-  return (
-    <div className="relative flex h-[calc(100vh-64px)] w-full overflow-hidden bg-slate-100">
-      {/* Left Explorer & Search Sidebar */}
-      <aside className="z-10 flex w-80 shrink-0 flex-col border-r border-slate-200 bg-white lg:w-96">
-        <div className="border-b border-slate-200 p-4">
-          <label htmlFor="spatial-search" className="sr-only">
-            Cari lokasi di Indonesia
-          </label>
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              id="spatial-search"
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchQueryChange(e.target.value)}
-              placeholder="Cari lokasi, kota, atau alamat..."
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-8 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
-            />
-            {searchQuery && (
+  const handleSearchChange = (value: string) => {
+    onSearchQueryChange(value);
+    if (value.trim()) {
+      setIsResultsOpen(true);
+    }
+  };
+
+  const handleCategorySelect = (cat: SpatialCategory | 'all') => {
+    onCategoryChange(cat);
+    setIsResultsOpen(true);
+  };
+
+  const handleProvinceSelect = (prov: string) => {
+    onProvinceChange(prov);
+    setIsResultsOpen(true);
+  };
+
+  const renderLayerControlsBody = (includePresets = false) => (
+    <div className="space-y-4 text-xs">
+      {includePresets && (
+        <div>
+          <p className="mb-1.5 font-medium text-slate-700">Lompat ke Kota / Wilayah</p>
+          <div className="flex flex-wrap gap-1.5">
+            {INDONESIA_CITY_PRESETS.slice(0, 7).map((preset) => (
               <button
+                key={preset.name}
                 type="button"
-                onClick={() => onSearchQueryChange('')}
-                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                aria-label="Hapus pencarian"
+                onClick={() => {
+                  flyToPreset(preset);
+                  setShowMobileLayerSheet(false);
+                }}
+                className="min-h-[38px] rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
               >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          <div className="mt-3 flex items-center gap-2">
-            <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-              <Filter className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-              <select
-                aria-label="Filter Provinsi"
-                value={selectedProvince}
-                onChange={(e) => onProvinceChange(e.target.value)}
-                className="w-full bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
-              >
-                <option value="">Seluruh Provinsi</option>
-                {provinces.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={onExportGeoJson}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
-              title="Unduh hasil filter sebagai GeoJSON"
-            >
-              <Download className="h-3.5 w-3.5 text-blue-600" />
-              GeoJSON
-            </button>
-            <button
-              type="button"
-              onClick={onExportShapefile}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
-              title="Unduh hasil filter sebagai Shapefile (.zip)"
-            >
-              <Download className="h-3.5 w-3.5 text-emerald-600" />
-              SHP
-            </button>
-          </div>
-
-          {/* Interactive Category Filter Tabs */}
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => onCategoryChange('all')}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                selectedCategory === 'all'
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              Semua
-            </button>
-            {categorySummary.map((cat) => (
-              <button
-                key={cat.category}
-                type="button"
-                onClick={() => onCategoryChange(cat.category)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  selectedCategory === cat.category
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {cat.label}
+                {preset.name}
               </button>
             ))}
           </div>
         </div>
+      )}
 
-        {/* Location Results List */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-500">
-          <span className="font-medium text-slate-700">
-            {isLoadingSearch ? 'Memuat fitur spasial...' : `${features.length} lokasi ditemukan`}
-          </span>
-          <span className="font-mono tabular-nums">EPS:4326</span>
-        </div>
-
-        <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
-          {features.length === 0 ? (
-            <div className="p-8 text-center">
-              <MapPin className="mx-auto mb-2 h-6 w-6 text-slate-300" />
-              <p className="text-sm font-medium text-slate-700">Tidak ada lokasi yang cocok</p>
-              <p className="mt-1 text-xs text-slate-500">
-                Ubah kata kunci pencarian atau pilih kategori wilayah lain.
-              </p>
-            </div>
-          ) : (
-            features.map((feat) => {
-              const active = selectedFeature?.id === feat.id;
-              return (
-                <button
-                  key={feat.id}
-                  type="button"
-                  onClick={() => flyToFeature(feat)}
-                  className={`w-full px-4 py-3 text-left transition-colors ${
-                    active ? 'bg-blue-50/80' : 'hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-sm font-semibold text-slate-900">{feat.name}</span>
-                    {feat.heightMeters > 0 && (
-                      <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-                        {feat.heightMeters}m
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                    <span style={{ color: CATEGORY_COLORS[feat.category] }} className="font-medium">
-                      {CATEGORY_LABELS_ID[feat.category]}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{feat.city}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{feat.province}</span>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-      </aside>
-
-      {/* Main MapLibre 3D Canvas */}
-      <div className="relative flex-1">
-        <div ref={containerRef} className="h-full w-full" />
-
-        {pickCoordinateMode && (
-          <div className="pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-blue-200 bg-white/95 px-4 py-2 text-xs font-medium text-blue-900 shadow-sm backdrop-blur-sm">
-            Mode Pilih Koordinat Aktif — Klik titik di peta untuk mengisi koordinat fitur baru
-          </div>
-        )}
-
-        {/* Quick City Jump Strip */}
-        <div className="absolute top-4 left-4 z-10 flex max-w-[calc(100%-22rem)] flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white/95 p-1.5 shadow-sm backdrop-blur-sm">
-          <Navigation className="ml-1.5 h-3.5 w-3.5 shrink-0 text-blue-600" />
-          {INDONESIA_CITY_PRESETS.slice(0, 7).map((preset) => (
+      {/* Theme Selector */}
+      <div>
+        <p className="mb-1.5 font-medium text-slate-700">Gaya Peta</p>
+        <div className="grid grid-cols-2 gap-1.5">
+          {(Object.keys(STYLE_PALETTES) as MapThemePreset[]).map((key) => (
             <button
-              key={preset.name}
+              key={key}
               type="button"
-              onClick={() => flyToPreset(preset)}
-              className="rounded-md px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap shrink-0"
+              onClick={() => setThemePreset(key)}
+              className={`min-h-[40px] md:min-h-0 rounded-md border px-2.5 py-1.5 text-left font-medium transition-colors whitespace-nowrap truncate ${
+                themePreset === key
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
             >
-              {preset.name}
+              {STYLE_PALETTES[key].label}
             </button>
           ))}
         </div>
+      </div>
 
-        {/* Custom Layer & 3D Style Controls Panel */}
-        <div className="absolute top-4 right-4 z-10 w-72 rounded-lg border border-slate-200 bg-white/95 shadow-sm backdrop-blur-sm">
-          <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2.5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+      {/* Layer Toggles */}
+      <div>
+        <p className="mb-1.5 font-medium text-slate-700">Visibilitas Layer MVT</p>
+        <div className="space-y-1">
+          {(
+            [
+              ['buildings_3d', 'Bangunan 3D (Extrusion)'],
+              ['poi', 'Titik Lokasi (POI)'],
+              ['roads', 'Jaringan Jalan & Jembatan'],
+              ['green_spaces', 'Ruang Terbuka Hijau'],
+              ['labels', 'Label Nama Lokasi'],
+            ] as Array<[keyof LayerVisibilityState, string]>
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => toggleLayer(key)}
+              className="flex min-h-[44px] md:min-h-0 w-full items-center justify-between rounded-md px-2 py-1.5 text-slate-700 hover:bg-slate-50"
+            >
+              <span>{label}</span>
+              {visibility[key] ? (
+                <Eye className="h-4 w-4 md:h-3.5 md:w-3.5 text-blue-600" />
+              ) : (
+                <EyeOff className="h-4 w-4 md:h-3.5 md:w-3.5 text-slate-400" />
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 3D Pitch & Extrusion Sliders */}
+      <div className="space-y-2.5 border-t border-slate-100 pt-3">
+        <div className="flex items-center justify-between text-slate-700">
+          <span className="flex items-center gap-1 font-medium">
+            <Compass className="h-3.5 w-3.5 text-slate-500" />
+            Kemiringan 3D (Pitch)
+          </span>
+          <span className="font-mono tabular-nums text-slate-500">{pitch}°</span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={75}
+          value={pitch}
+          onChange={(e) => handlePitchSlider(Number(e.target.value))}
+          className="h-6 md:h-auto w-full accent-blue-600"
+        />
+
+        <div className="flex items-center justify-between text-slate-700">
+          <span className="flex items-center gap-1 font-medium">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+            Skala Tinggi 3D
+          </span>
+          <span className="font-mono tabular-nums text-slate-500">
+            {extrusionScale.toFixed(1)}x
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0.5}
+          max={3}
+          step={0.1}
+          value={extrusionScale}
+          onChange={(e) => setExtrusionScale(Number(e.target.value))}
+          className="h-6 md:h-auto w-full accent-blue-600"
+        />
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="relative h-[calc(100dvh-56px)] md:h-[calc(100vh-64px)] w-full overflow-hidden bg-slate-100">
+      {/* Full-Bleed MapLibre 3D Canvas */}
+      <div ref={containerRef} className="h-full w-full" />
+
+      {pickCoordinateMode && (
+        <div className="pointer-events-none absolute top-20 left-1/2 z-30 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-lg border border-blue-200 bg-white/95 px-4 py-2 text-center text-xs font-medium text-blue-900 shadow-sm backdrop-blur-sm">
+          Mode Pilih Koordinat Aktif — Klik titik di peta untuk mengisi koordinat fitur baru
+        </div>
+      )}
+
+      {/* Floating Search, Filters & Collapsible Results Stack (Top-Left over Map) */}
+      <div className="pointer-events-none absolute top-3 left-3 right-3 z-20 flex flex-col gap-2 md:right-auto md:w-[400px]">
+        <div className="pointer-events-auto rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-md backdrop-blur-sm">
+          <label htmlFor="spatial-search" className="sr-only">
+            Cari lokasi di Indonesia
+          </label>
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                id="spatial-search"
+                type="text"
+                value={searchQuery}
+                onChange={(e) => handleSearchChange(e.target.value)}
+                onFocus={() => {
+                  if (searchQuery.trim() || features.length > 0) {
+                    setIsResultsOpen(true);
+                  }
+                }}
+                placeholder="Cari lokasi, kota, atau alamat..."
+                className="min-h-[44px] md:min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-9 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchQueryChange('')}
+                  className="absolute top-1/2 right-1 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
+                  aria-label="Hapus pencarian"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowFilters((v) => !v)}
+              aria-expanded={showFilters}
+              aria-label="Tampilkan atau sembunyikan filter"
+              className={`inline-flex min-h-[44px] min-w-[44px] md:min-h-[38px] md:min-w-[38px] shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                showFilters || selectedCategory !== 'all' || selectedProvince
+                  ? 'border-blue-200 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Filter wilayah & kategori"
+            >
+              <Filter className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsResultsOpen((v) => !v)}
+              aria-expanded={isResultsOpen}
+              aria-label={isResultsOpen ? 'Tutup hasil pencarian' : 'Buka hasil pencarian'}
+              className={`inline-flex min-h-[44px] md:min-h-[38px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                isResultsOpen
+                  ? 'border-blue-600 bg-blue-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span className="font-mono tabular-nums">{features.length}</span>
+              <span className="hidden sm:inline">Hasil</span>
+              {isResultsOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+
+          {/* Collapsible Filter & Export Controls */}
+          {showFilters && (
+            <div className="mt-2.5 space-y-2.5 border-t border-slate-100 pt-2.5">
+              <div className="flex items-center gap-1.5">
+                <div className="flex min-h-[40px] md:min-h-[34px] flex-1 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1">
+                  <select
+                    aria-label="Filter Provinsi"
+                    value={selectedProvince}
+                    onChange={(e) => handleProvinceSelect(e.target.value)}
+                    className="w-full bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+                  >
+                    <option value="">Seluruh Provinsi</option>
+                    {provinces.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onExportGeoJson}
+                  className="inline-flex min-h-[40px] md:min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                  title="Unduh hasil filter sebagai GeoJSON"
+                >
+                  <Download className="h-3.5 w-3.5 text-blue-600" />
+                  GeoJSON
+                </button>
+                <button
+                  type="button"
+                  onClick={onExportShapefile}
+                  className="inline-flex min-h-[40px] md:min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                  title="Unduh hasil filter sebagai Shapefile (.zip)"
+                >
+                  <Download className="h-3.5 w-3.5 text-emerald-600" />
+                  SHP
+                </button>
+              </div>
+
+              {/* Horizontally Scrollable Category Filter Tabs */}
+              <div className="flex gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => handleCategorySelect('all')}
+                  className={`min-h-[36px] md:min-h-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    selectedCategory === 'all'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Semua
+                </button>
+                {categorySummary.map((cat) => (
+                  <button
+                    key={cat.category}
+                    type="button"
+                    onClick={() => handleCategorySelect(cat.category)}
+                    className={`min-h-[36px] md:min-h-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      selectedCategory === cat.category
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Collapsible Search Results Dropdown Card */}
+        {isResultsOpen && (
+          <div className="pointer-events-auto hidden max-h-[48vh] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-lg backdrop-blur-sm md:flex">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3.5 py-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-700">
+                <span className="font-semibold">
+                  {isLoadingSearch ? 'Memuat fitur spasial...' : `${features.length} lokasi ditemukan`}
+                </span>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSearchQueryChange('');
+                      onCategoryChange('all');
+                      onProvinceChange('');
+                    }}
+                    className="text-blue-600 hover:underline"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsResultsOpen(false)}
+                className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                aria-label="Tutup daftar hasil pencarian"
+              >
+                <span>Tutup</span>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="divide-y divide-slate-100 overflow-y-auto">
+              {features.length === 0 ? (
+                <div className="p-6 text-center">
+                  <MapPin className="mx-auto mb-2 h-6 w-6 text-slate-300" />
+                  <p className="text-sm font-medium text-slate-700">Tidak ada lokasi yang cocok</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Ubah kata kunci pencarian atau pilih kategori wilayah lain.
+                  </p>
+                </div>
+              ) : (
+                features.map((feat) => {
+                  const active = selectedFeature?.id === feat.id;
+                  return (
+                    <button
+                      key={feat.id}
+                      type="button"
+                      onClick={() => flyToFeature(feat)}
+                      className={`w-full px-3.5 py-2.5 text-left transition-colors ${
+                        active ? 'bg-blue-50/90' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-semibold text-slate-900">{feat.name}</span>
+                        {feat.heightMeters > 0 && (
+                          <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
+                            {feat.heightMeters}m
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                        <span style={{ color: CATEGORY_COLORS[feat.category] }} className="font-medium">
+                          {CATEGORY_LABELS_ID[feat.category]}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{feat.city}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{feat.province}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Wide Quick City Jump Strip (Only on >= xl screens to prevent overlap) */}
+      <div className="hidden xl:flex absolute top-3 left-[424px] z-10 max-w-[calc(100%-728px)] items-center gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white/95 p-1.5 shadow-sm backdrop-blur-sm">
+        <Navigation className="ml-1.5 h-3.5 w-3.5 shrink-0 text-blue-600" />
+        {INDONESIA_CITY_PRESETS.slice(0, 7).map((preset) => (
+          <button
+            key={preset.name}
+            type="button"
+            onClick={() => flyToPreset(preset)}
+            className="rounded-md px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap shrink-0"
+          >
+            {preset.name}
+          </button>
+        ))}
+      </div>
+
+      {/* Desktop Custom Layer & 3D Style Controls Panel (Top-Right) */}
+      <div className="hidden md:block absolute top-3 right-3 z-10 w-72 rounded-xl border border-slate-200 bg-white/95 shadow-sm backdrop-blur-sm">
+        <div className="flex items-center justify-between px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+            <Layers className="h-4 w-4 text-blue-600" />
+            <span>Kontrol Layer & Gaya 3D</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowLayerPanel((v) => !v)}
+            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            aria-label="Toggle panel layer"
+          >
+            {showLayerPanel ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+
+        {showLayerPanel && (
+          <div className="max-h-[calc(100vh-140px)] overflow-y-auto border-t border-slate-200 p-3.5">
+            {renderLayerControlsBody(true)}
+          </div>
+        )}
+      </div>
+
+      {/* Mobile Layer & Style Trigger Button (Thumb-friendly 44x44 clear of NavigationControl) */}
+      {!isResultsOpen && !selectedFeature && !showMobileLayerSheet && (
+        <button
+          type="button"
+          onClick={() => {
+            setIsResultsOpen(false);
+            setShowMobileLayerSheet(true);
+          }}
+          className="md:hidden fixed bottom-4 right-14 z-20 flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white/95 text-slate-700 shadow-md backdrop-blur-sm active:bg-slate-100"
+          aria-label="Buka Kontrol Layer & Gaya 3D"
+        >
+          <Layers className="h-5 w-5 text-blue-600" />
+        </button>
+      )}
+
+      {/* Mobile Reopen Results Floating Button (when results collapsed & no sheet open) */}
+      {!isResultsOpen && !selectedFeature && !showMobileLayerSheet && (
+        <button
+          type="button"
+          onClick={() => setIsResultsOpen(true)}
+          className="md:hidden fixed bottom-4 left-3 z-20 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white/95 px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-md backdrop-blur-sm active:bg-slate-100"
+        >
+          <List className="h-4 w-4 text-blue-600" />
+          <span>Hasil Pencarian ({features.length})</span>
+          <ChevronUp className="h-3.5 w-3.5 text-slate-500" />
+        </button>
+      )}
+
+      {/* Mobile Search Results Bottom Sheet */}
+      {isResultsOpen && (
+        <div
+          className="md:hidden fixed inset-x-0 bottom-0 z-30 flex max-h-[62dvh] flex-col rounded-t-2xl border-t border-slate-200 bg-white shadow-2xl"
+          role="region"
+          aria-label="Daftar hasil pencarian lokasi"
+        >
+          <div className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-slate-300" />
+          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                {isLoadingSearch ? 'Memuat fitur spasial...' : `${features.length} Lokasi Ditemukan`}
+              </p>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSearchQueryChange('');
+                    onCategoryChange('all');
+                    onProvinceChange('');
+                  }}
+                  className="text-[11px] font-medium text-blue-600"
+                >
+                  Reset filter aktif
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsResultsOpen(false)}
+              className="flex h-11 w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              aria-label="Tutup hasil pencarian"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          <div className="flex-1 divide-y divide-slate-100 overflow-y-auto pb-6">
+            {features.length === 0 ? (
+              <div className="p-8 text-center">
+                <MapPin className="mx-auto mb-2 h-6 w-6 text-slate-300" />
+                <p className="text-sm font-medium text-slate-700">Tidak ada lokasi yang cocok</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Ubah kata kunci pencarian atau pilih kategori wilayah lain.
+                </p>
+              </div>
+            ) : (
+              features.map((feat) => {
+                const active = selectedFeature?.id === feat.id;
+                return (
+                  <button
+                    key={feat.id}
+                    type="button"
+                    onClick={() => flyToFeature(feat, true)}
+                    className={`min-h-[56px] w-full px-4 py-3 text-left transition-colors ${
+                      active ? 'bg-blue-50/90' : 'active:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-900">{feat.name}</span>
+                      {feat.heightMeters > 0 && (
+                        <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
+                          {feat.heightMeters}m
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                      <span style={{ color: CATEGORY_COLORS[feat.category] }} className="font-medium">
+                        {CATEGORY_LABELS_ID[feat.category]}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{feat.city}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{feat.province}</span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Layer & City Preset Bottom Sheet */}
+      {showMobileLayerSheet && (
+        <div
+          className="md:hidden fixed inset-x-0 bottom-0 z-40 flex max-h-[75dvh] flex-col rounded-t-2xl border-t border-slate-200 bg-white shadow-2xl"
+          role="dialog"
+          aria-label="Kontrol Layer dan Gaya 3D"
+        >
+          <div className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-slate-300" />
+          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
               <Layers className="h-4 w-4 text-blue-600" />
               <span>Kontrol Layer & Gaya 3D</span>
             </div>
             <button
               type="button"
-              onClick={() => setShowLayerPanel((v) => !v)}
-              className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              aria-label="Toggle panel layer"
+              onClick={() => setShowMobileLayerSheet(false)}
+              className="flex h-11 w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              aria-label="Tutup kontrol layer"
             >
-              {showLayerPanel ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              <X className="h-5 w-5" />
             </button>
           </div>
-
-          {showLayerPanel && (
-            <div className="space-y-3.5 p-3.5 text-xs">
-              {/* Theme Selector */}
-              <div>
-                <p className="mb-1.5 font-medium text-slate-700">Gaya Peta</p>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(Object.keys(STYLE_PALETTES) as MapThemePreset[]).map((key) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setThemePreset(key)}
-                      className={`rounded-md border px-2 py-1.5 text-left font-medium transition-colors whitespace-nowrap truncate ${
-                        themePreset === key
-                          ? 'border-blue-600 bg-blue-50 text-blue-700'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {STYLE_PALETTES[key].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Layer Toggles */}
-              <div>
-                <p className="mb-1.5 font-medium text-slate-700">Visibilitas Layer MVT</p>
-                <div className="space-y-1">
-                  {(
-                    [
-                      ['buildings_3d', 'Bangunan 3D (Extrusion)'],
-                      ['poi', 'Titik Lokasi (POI)'],
-                      ['roads', 'Jaringan Jalan & Jembatan'],
-                      ['green_spaces', 'Ruang Terbuka Hijau'],
-                      ['labels', 'Label Nama Lokasi'],
-                    ] as Array<[keyof LayerVisibilityState, string]>
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => toggleLayer(key)}
-                      className="flex w-full items-center justify-between rounded-md px-2 py-1 text-slate-700 hover:bg-slate-50"
-                    >
-                      <span>{label}</span>
-                      {visibility[key] ? (
-                        <Eye className="h-3.5 w-3.5 text-blue-600" />
-                      ) : (
-                        <EyeOff className="h-3.5 w-3.5 text-slate-400" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 3D Pitch & Extrusion Sliders */}
-              <div className="space-y-2 border-t border-slate-100 pt-2.5">
-                <div className="flex items-center justify-between text-slate-700">
-                  <span className="flex items-center gap-1 font-medium">
-                    <Compass className="h-3.5 w-3.5 text-slate-500" />
-                    Kemiringan 3D (Pitch)
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-500">{pitch}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={75}
-                  value={pitch}
-                  onChange={(e) => handlePitchSlider(Number(e.target.value))}
-                  className="w-full accent-blue-600"
-                />
-
-                <div className="flex items-center justify-between text-slate-700">
-                  <span className="flex items-center gap-1 font-medium">
-                    <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
-                    Skala Tinggi 3D
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-500">
-                    {extrusionScale.toFixed(1)}x
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={3}
-                  step={0.1}
-                  value={extrusionScale}
-                  onChange={(e) => setExtrusionScale(Number(e.target.value))}
-                  className="w-full accent-blue-600"
-                />
-              </div>
-            </div>
-          )}
+          <div className="overflow-y-auto p-4 pb-8">{renderLayerControlsBody(true)}</div>
         </div>
+      )}
 
-        {/* Selected Feature Detail Drawer */}
-        {selectedFeature && (
-          <div className="absolute bottom-10 left-4 z-10 w-80 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">{selectedFeature.name}</h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {CATEGORY_LABELS_ID[selectedFeature.category]} · {selectedFeature.city},{' '}
-                  {selectedFeature.province}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSelectFeature(null)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                aria-label="Tutup detail"
-              >
-                <X className="h-4 w-4" />
-              </button>
+      {/* Selected Feature Detail Drawer (Desktop Bottom-Left Card / Mobile Bottom Sheet) */}
+      {selectedFeature && (
+        <div className="fixed inset-x-0 bottom-0 z-40 rounded-t-2xl border-t border-slate-200 bg-white px-4 pt-2 pb-6 shadow-2xl md:absolute md:inset-x-auto md:bottom-10 md:left-3 md:z-20 md:w-80 md:rounded-xl md:border md:bg-white/95 md:p-4 md:shadow-md md:backdrop-blur-sm">
+          <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-slate-300 md:hidden" />
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">{selectedFeature.name}</h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {CATEGORY_LABELS_ID[selectedFeature.category]} · {selectedFeature.city},{' '}
+                {selectedFeature.province}
+              </p>
             </div>
-            <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
-              {selectedFeature.description || selectedFeature.address}
-            </p>
-            <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-2.5 text-xs">
-              <div>
-                <span className="block text-slate-400">Koordinat</span>
-                <span className="font-mono text-slate-700 tabular-nums">
-                  {selectedFeature.centroid[1].toFixed(3)}, {selectedFeature.centroid[0].toFixed(3)}
-                </span>
-              </div>
-              <div>
-                <span className="block text-slate-400">Tinggi 3D</span>
-                <span className="font-mono text-slate-700 tabular-nums">
-                  {selectedFeature.heightMeters} m
-                </span>
-              </div>
-              <div>
-                <span className="block text-slate-400">Sumber OSM</span>
-                <span className="font-mono text-slate-700 truncate block">
-                  {selectedFeature.osmId}
-                </span>
-              </div>
+            <button
+              type="button"
+              onClick={() => onSelectFeature(null)}
+              className="flex h-10 w-10 md:h-7 md:w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              aria-label="Tutup detail"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
+            {selectedFeature.description || selectedFeature.address}
+          </p>
+          <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-2.5 text-xs">
+            <div>
+              <span className="block text-slate-400">Koordinat</span>
+              <span className="font-mono text-slate-700 tabular-nums">
+                {selectedFeature.centroid[1].toFixed(3)}, {selectedFeature.centroid[0].toFixed(3)}
+              </span>
+            </div>
+            <div>
+              <span className="block text-slate-400">Tinggi 3D</span>
+              <span className="font-mono text-slate-700 tabular-nums">
+                {selectedFeature.heightMeters} m
+              </span>
+            </div>
+            <div>
+              <span className="block text-slate-400">Sumber OSM</span>
+              <span className="font-mono text-slate-700 truncate block">
+                {selectedFeature.osmId}
+              </span>
             </div>
           </div>
-        )}
-
-        {/* Coordinate Telemetry Bar */}
-        <div className="pointer-events-none absolute right-14 bottom-2 z-10 rounded-md border border-slate-200 bg-white/90 px-2.5 py-1 font-mono text-[11px] text-slate-600 shadow-xs tabular-nums">
-          Lat {cameraHud.lat} · Lng {cameraHud.lng} · Zoom {cameraHud.zoom} · Pitch {pitch}°
         </div>
+      )}
+
+      {/* Coordinate Telemetry Bar (Desktop only so mobile bottom viewport stays clean) */}
+      <div className="pointer-events-none hidden md:block absolute right-14 bottom-2 z-10 rounded-md border border-slate-200 bg-white/90 px-2.5 py-1 font-mono text-[11px] text-slate-600 shadow-xs tabular-nums">
+        Lat {cameraHud.lat} · Lng {cameraHud.lng} · Zoom {cameraHud.zoom} · Pitch {pitch}°
       </div>
     </div>
   );
