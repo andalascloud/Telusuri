@@ -58,6 +58,40 @@ describe('Nusantara Atlas 3D — Unit & Integration API Tests', () => {
     expect(second.body.length).toBe(first.body.length);
   });
 
+  it('GET /api/tiles/:z/:x/:y.pbf merender garis pantai kepulauan Indonesia presisi di zoom 22 tanpa terfilter kategori', async () => {
+    const app = createApp({ enableRateLimit: false });
+    const binaryParser = (
+      res: request.Response,
+      cb: (err: Error | null, body: Buffer) => void,
+    ) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+      res.on('end', () => cb(null, Buffer.concat(chunks)));
+    };
+
+    // Exact Pantai Kuta BIG coastline coordinate [115.169493, -8.721692] at zoom 22
+    const z = 22;
+    const n = 2 ** z;
+    const lng = 115.169493;
+    const lat = -8.721692;
+    const x = Math.floor(((lng + 180) / 360) * n);
+    const latRad = (lat * Math.PI) / 180;
+    const y = Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n);
+    const z22Path = `/api/tiles/${z}/${x}/${y}.pbf?category=kesehatan`;
+
+    const first = await request(app).get(z22Path).buffer(true).parse(binaryParser);
+    expect(first.status).toBe(200);
+    expect(first.headers['content-type']).toContain('application/x-protobuf');
+    expect(first.headers['x-cache']).toBe('MISS');
+    expect(Buffer.isBuffer(first.body)).toBe(true);
+    expect(first.body.length).toBeGreaterThan(20);
+    expect(first.body.toString('utf8')).toContain('land_polygons');
+
+    const second = await request(app).get(z22Path).buffer(true).parse(binaryParser);
+    expect(second.status).toBe(200);
+    expect(second.headers['x-cache']).toBe('HIT');
+  });
+
   it('GET /api/tiles menolak koordinat tile tidak valid dengan 400 VALIDATION_ERROR', async () => {
     const app = createApp({ enableRateLimit: false });
     const res = await request(app).get('/api/tiles/25/0/0.pbf');

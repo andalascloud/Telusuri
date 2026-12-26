@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
 import geojsonvt, { type GeoJSONVTIndex, type TileResult } from 'geojson-vt';
 import { Pool } from 'pg';
 import vtpbf from 'vt-pbf';
@@ -90,6 +93,8 @@ class SpatialService {
   private postgisAvailable = false;
   private features: SpatialFeatureRecord[] = structuredClone(INDONESIA_SEED_FEATURES);
   private vtIndexes: Partial<Record<SpatialLayerType, GeoJSONVTIndex>> = {};
+  private coastlineOverviewIndex: GeoJSONVTIndex | null = null;
+  private coastlinePrecisionIndex: GeoJSONVTIndex | null = null;
 
   constructor() {
     const pgHost = process.env['POSTGRES_HOST']?.trim();
@@ -106,11 +111,46 @@ class SpatialService {
       });
       this.postgisAvailable = true;
     }
+    this.initCoastlineIndexes();
     this.rebuildVectorIndexes();
   }
 
   public getStorageMode(): 'postgis' | 'local_spatial_fallback' {
     return this.pool && this.postgisAvailable ? 'postgis' : 'local_spatial_fallback';
+  }
+
+  private initCoastlineIndexes(): void {
+    try {
+      const gzPath = path.resolve(process.cwd(), 'server/data/indonesia-coastline.geojson.gz');
+      if (!fs.existsSync(gzPath)) {
+        logger.warn('Berkas garis pantai Nusantara belum ditemukan di server/data.', { gzPath });
+        return;
+      }
+      const rawJson = zlib.gunzipSync(fs.readFileSync(gzPath)).toString('utf8');
+      const coastlineFc = JSON.parse(rawJson) as GeoJSON.FeatureCollection;
+
+      // Overview index (z <= 11) keeps archipelago pan/zoom tiles compact
+      this.coastlineOverviewIndex = new geojsonvt(coastlineFc, {
+        maxZoom: 11,
+        indexMaxZoom: 5,
+        tolerance: 1.5,
+        extent: 4096,
+        buffer: 64,
+      });
+
+      // Zero-loss precision index (z 12..22) preserves full 6-decimal shoreline coordinates down to Zoom 22
+      this.coastlinePrecisionIndex = new geojsonvt(coastlineFc, {
+        maxZoom: 22,
+        indexMaxZoom: 6,
+        tolerance: 0,
+        extent: 4096,
+        buffer: 64,
+      });
+    } catch (err) {
+      logger.warn('Gagal mengindeks garis pantai kepulauan Indonesia.', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   private rebuildVectorIndexes(): void {
@@ -138,9 +178,9 @@ class SpatialService {
         })),
       };
       nextIndexes[layer] = new geojsonvt(fc, {
-        maxZoom: 18,
+        maxZoom: 22,
         indexMaxZoom: 6,
-        tolerance: 3,
+        tolerance: 0,
         extent: 4096,
         buffer: 64,
         promoteId: 'id',
@@ -155,8 +195,8 @@ class SpatialService {
     y: number,
     categoryFilter?: string,
   ): Promise<{ buffer: Buffer; cacheHit: boolean }> {
-    if (!Number.isInteger(z) || z < 0 || z > 20 || !Number.isInteger(x) || !Number.isInteger(y)) {
-      throw new ValidationError('Koordinat tile z/x/y tidak valid.');
+    if (!Number.isInteger(z) || z < 0 || z > 22 || !Number.isInteger(x) || !Number.isInteger(y)) {
+      throw new ValidationError('Koordinat tile z/x/y tidak valid (mendukung zoom 0–22).');
     }
     const maxTile = Math.pow(2, z);
     if (x < 0 || y < 0 || x >= maxTile || y >= maxTile) {
@@ -176,6 +216,36 @@ class SpatialService {
       try {
         const sql = `
           WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom),
+          mvt_land AS (
+            SELECT
+              id, name,
+              ST_AsMVTGeom(
+                CASE
+                  WHEN $1 <= 8 THEN ST_SimplifyPreserveTopology(ST_Transform(geom, 3857), 450)
+                  WHEN $1 <= 13 THEN ST_SimplifyPreserveTopology(ST_Transform(geom, 3857), 15)
+                  ELSE ST_Transform(geom, 3857)
+                END,
+                bounds.geom, 4096, 64, true
+              ) AS geom
+            FROM spatial_features, bounds
+            WHERE layer = 'land_polygons'
+              AND ST_Intersects(ST_Transform(geom, 3857), bounds.geom)
+          ),
+          mvt_coastlines AS (
+            SELECT
+              id, name,
+              ST_AsMVTGeom(
+                CASE
+                  WHEN $1 <= 8 THEN ST_SimplifyPreserveTopology(ST_Transform(geom, 3857), 450)
+                  WHEN $1 <= 13 THEN ST_SimplifyPreserveTopology(ST_Transform(geom, 3857), 15)
+                  ELSE ST_Transform(geom, 3857)
+                END,
+                bounds.geom, 4096, 64, true
+              ) AS geom
+            FROM spatial_features, bounds
+            WHERE layer = 'coastlines'
+              AND ST_Intersects(ST_Transform(geom, 3857), bounds.geom)
+          ),
           mvt_buildings AS (
             SELECT
               id, osm_id AS "osmId", name, category, subcategory, height_meters AS height, levels, province, city,
@@ -213,6 +283,8 @@ class SpatialService {
               AND ST_Intersects(ST_Transform(geom, 3857), bounds.geom)
           )
           SELECT
+            COALESCE((SELECT ST_AsMVT(mvt_land.*, 'land_polygons', 4096, 'geom') FROM mvt_land), ''::bytea) ||
+            COALESCE((SELECT ST_AsMVT(mvt_coastlines.*, 'coastlines', 4096, 'geom') FROM mvt_coastlines), ''::bytea) ||
             COALESCE((SELECT ST_AsMVT(mvt_buildings.*, 'buildings_3d', 4096, 'geom') FROM mvt_buildings), ''::bytea) ||
             COALESCE((SELECT ST_AsMVT(mvt_poi.*, 'poi', 4096, 'geom') FROM mvt_poi), ''::bytea) ||
             COALESCE((SELECT ST_AsMVT(mvt_roads.*, 'roads', 4096, 'geom') FROM mvt_roads), ''::bytea) ||
@@ -232,6 +304,16 @@ class SpatialService {
 
     if (!tileBuffer) {
       const layerMap: Record<string, TileResult> = {};
+
+      // Always render Indonesia archipelago coastline & land polygons unfiltered up to Zoom 22
+      const coastIdx = z <= 11 ? this.coastlineOverviewIndex : this.coastlinePrecisionIndex;
+      if (coastIdx) {
+        const coastTile = coastIdx.getTile(z, x, y);
+        if (coastTile && coastTile.features.length > 0) {
+          layerMap['land_polygons'] = coastTile;
+        }
+      }
+
       for (const layer of LAYER_KEYS) {
         const index = this.vtIndexes[layer];
         if (!index) continue;

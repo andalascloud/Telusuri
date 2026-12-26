@@ -30,7 +30,6 @@ import type {
 } from '../../shared/types.ts';
 import { CATEGORY_COLORS, CATEGORY_LABELS_ID } from '../../shared/types.ts';
 import {
-  INDONESIA_ARCHIPELAGO_GEOJSON,
   INDONESIA_CITY_PRESETS,
   type CityPreset,
 } from '../data/indonesiaBasemap.ts';
@@ -47,6 +46,8 @@ interface StylePalette {
   sea: string;
   land: string;
   landStroke: string;
+  coastline: string;
+  coastHalo: string;
   green: string;
   road: string;
   building: string;
@@ -60,6 +61,8 @@ const STYLE_PALETTES: Record<MapThemePreset, StylePalette> = {
     sea: '#E0F2FE',
     land: '#F8FAFC',
     landStroke: '#94A3B8',
+    coastline: '#0284C7',
+    coastHalo: '#7DD3FC',
     green: '#BBF7D0',
     road: '#64748B',
     building: '#2563EB',
@@ -71,6 +74,8 @@ const STYLE_PALETTES: Record<MapThemePreset, StylePalette> = {
     sea: '#DBEAFE',
     land: '#F4F7F2',
     landStroke: '#64748B',
+    coastline: '#0369A1',
+    coastHalo: '#93C5FD',
     green: '#86EFAC',
     road: '#D97706',
     building: '#0F766E',
@@ -82,6 +87,8 @@ const STYLE_PALETTES: Record<MapThemePreset, StylePalette> = {
     sea: '#E2E8F0',
     land: '#FFFFFF',
     landStroke: '#475569',
+    coastline: '#1E40AF',
+    coastHalo: '#93C5FD',
     green: '#A7F3D0',
     road: '#334155',
     building: '#1D4ED8',
@@ -93,6 +100,8 @@ const STYLE_PALETTES: Record<MapThemePreset, StylePalette> = {
     sea: '#0B1324',
     land: '#1E293B',
     landStroke: '#475569',
+    coastline: '#38BDF8',
+    coastHalo: '#0369A1',
     green: '#065F46',
     road: '#94A3B8',
     building: '#38BDF8',
@@ -102,6 +111,7 @@ const STYLE_PALETTES: Record<MapThemePreset, StylePalette> = {
 };
 
 export interface LayerVisibilityState {
+  coastlines: boolean;
   buildings_3d: boolean;
   poi: boolean;
   roads: boolean;
@@ -169,15 +179,11 @@ function buildMapStyle(
     version: 8,
     name: palette.label,
     sources: {
-      archipelago: {
-        type: 'geojson',
-        data: INDONESIA_ARCHIPELAGO_GEOJSON,
-      },
       nusantara_mvt: {
         type: 'vector',
         tiles: [tileUrl],
         minzoom: 0,
-        maxzoom: 18,
+        maxzoom: 22,
       },
       nusantara_route: {
         type: 'geojson',
@@ -193,22 +199,62 @@ function buildMapStyle(
         },
       },
       {
-        id: 'archipelago-land',
+        id: 'mvt-coastline-halo',
+        type: 'line',
+        source: 'nusantara_mvt',
+        'source-layer': 'land_polygons',
+        minzoom: 8,
+        layout: {
+          visibility: visibility.coastlines ? 'visible' : 'none',
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': palette.coastHalo,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 2.5, 15, 6, 22, 10],
+          'line-opacity': 0.28,
+        },
+      },
+      {
+        id: 'mvt-land-polygons',
         type: 'fill',
-        source: 'archipelago',
+        source: 'nusantara_mvt',
+        'source-layer': 'land_polygons',
         paint: {
           'fill-color': palette.land,
           'fill-outline-color': palette.landStroke,
         },
       },
       {
-        id: 'archipelago-coastline',
+        id: 'mvt-coastlines-land',
         type: 'line',
-        source: 'archipelago',
+        source: 'nusantara_mvt',
+        'source-layer': 'land_polygons',
+        layout: {
+          visibility: visibility.coastlines ? 'visible' : 'none',
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
         paint: {
-          'line-color': palette.landStroke,
-          'line-width': 1.2,
-          'line-opacity': 0.75,
+          'line-color': palette.coastline,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.75, 10, 1.25, 16, 2.0, 22, 2.8],
+          'line-opacity': 0.88,
+        },
+      },
+      {
+        id: 'mvt-coastlines-osm',
+        type: 'line',
+        source: 'nusantara_mvt',
+        'source-layer': 'coastlines',
+        layout: {
+          visibility: visibility.coastlines ? 'visible' : 'none',
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': palette.coastline,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.75, 10, 1.25, 16, 2.0, 22, 2.8],
+          'line-opacity': 0.92,
         },
       },
       {
@@ -385,6 +431,7 @@ export function IndonesiaMap3D({
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   );
   const [visibility, setVisibility] = useState<LayerVisibilityState>({
+    coastlines: true,
     buildings_3d: true,
     poi: true,
     roads: true,
@@ -444,6 +491,8 @@ export function IndonesiaMap3D({
       style: styleSpec,
       center: [117.5, -2.5],
       zoom: 4.3,
+      minZoom: 3.2,
+      maxZoom: 22,
       pitch: 45,
       bearing: 0,
       maxPitch: 75,
@@ -892,9 +941,9 @@ export function IndonesiaMap3D({
     <div className="space-y-4 text-xs">
       {includePresets && (
         <div>
-          <p className="mb-1.5 font-medium text-slate-700">Lompat ke Kota / Wilayah</p>
+          <p className="mb-1.5 font-medium text-slate-700">Lompat ke Kota & Garis Pantai</p>
           <div className="flex flex-wrap gap-1.5">
-            {INDONESIA_CITY_PRESETS.slice(0, 7).map((preset) => (
+            {INDONESIA_CITY_PRESETS.map((preset) => (
               <button
                 key={preset.name}
                 type="button"
@@ -938,6 +987,7 @@ export function IndonesiaMap3D({
         <div className="space-y-1">
           {(
             [
+              ['coastlines', 'Garis Pantai Kepulauan (Zoom 22)'],
               ['buildings_3d', 'Bangunan 3D (Extrusion)'],
               ['poi', 'Titik Lokasi (POI)'],
               ['roads', 'Jaringan Jalan & Jembatan'],
@@ -1329,10 +1379,10 @@ export function IndonesiaMap3D({
         )}
       </div>
 
-      {/* Desktop Wide Quick City Jump Strip (Only on >= xl screens to prevent overlap) */}
+      {/* Desktop Wide Quick City & Coastal Zoom 22 Jump Strip (Only on >= xl screens to prevent overlap) */}
       <div className="hidden xl:flex absolute top-3 left-[424px] z-10 max-w-[calc(100%-728px)] items-center gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white/95 p-1.5 shadow-sm backdrop-blur-sm">
         <Navigation className="ml-1.5 h-3.5 w-3.5 shrink-0 text-blue-600" />
-        {INDONESIA_CITY_PRESETS.slice(0, 7).map((preset) => (
+        {INDONESIA_CITY_PRESETS.slice(0, 9).map((preset) => (
           <button
             key={preset.name}
             type="button"

@@ -71,6 +71,10 @@ CREATE INDEX IF NOT EXISTS idx_road_vertices_geom_4326
 CREATE INDEX IF NOT EXISTS idx_spatial_features_layer_cat
   ON spatial_features (layer, category);
 
+CREATE INDEX IF NOT EXISTS idx_spatial_features_coastline_3857
+  ON spatial_features USING GIST (ST_Transform(geom, 3857))
+  WHERE layer IN ('coastlines', 'land_polygons');
+
 CREATE INDEX IF NOT EXISTS idx_spatial_features_province
   ON spatial_features (LOWER(province));
 

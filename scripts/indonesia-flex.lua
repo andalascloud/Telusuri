@@ -127,6 +127,46 @@ function osm2pgsql.process_way(object)
             updated_by = 'osm2pgsql-import',
             updated_at = os.date('!%Y-%m-%dT%H:%M:%SZ')
         })
+    elseif object.tags.natural == 'coastline' then
+        spatial_features:insert({
+            id = 'coast-' .. tostring(object.id),
+            osm_id = 'way/' .. tostring(object.id),
+            name = name or 'Garis Pantai Nusantara',
+            category = 'infrastruktur',
+            subcategory = 'coastline',
+            layer = 'coastlines',
+            geometry_type = 'LineString',
+            geom = object:as_linestring(),
+            height_meters = 0,
+            levels = 0,
+            province = object.tags['addr:province'] or 'Indonesia',
+            city = object.tags['addr:city'] or 'Kepulauan Indonesia',
+            address = '',
+            description = 'Garis pantai presisi OSM untuk zoom 0-22',
+            tags = object.tags,
+            updated_by = 'osm2pgsql-import',
+            updated_at = os.date('!%Y-%m-%dT%H:%M:%SZ')
+        })
+    elseif object.is_closed and (object.tags.place == 'island' or object.tags.place == 'islet' or object.tags.natural == 'land') then
+        spatial_features:insert({
+            id = 'island-' .. tostring(object.id),
+            osm_id = 'way/' .. tostring(object.id),
+            name = name or 'Pulau Nusantara',
+            category = 'ruang_hijau',
+            subcategory = object.tags.place or 'island',
+            layer = 'land_polygons',
+            geometry_type = 'Polygon',
+            geom = object:as_polygon(),
+            height_meters = 0,
+            levels = 0,
+            province = object.tags['addr:province'] or 'Indonesia',
+            city = object.tags['addr:city'] or 'Kepulauan Indonesia',
+            address = '',
+            description = 'Poligon daratan pulau presisi',
+            tags = object.tags,
+            updated_by = 'osm2pgsql-import',
+            updated_at = os.date('!%Y-%m-%dT%H:%M:%SZ')
+        })
     elseif object.tags.highway then
         local hw = object.tags.highway
         local road_name = name or ('Jalan ' .. hw)

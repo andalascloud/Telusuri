@@ -121,9 +121,9 @@ export const swaggerSpec = {
     '/api/tiles/{z}/{x}/{y}.pbf': {
       get: {
         tags: ['Vector Tiles (MVT)'],
-        summary: 'Mengambil Mapbox Vector Tile (.pbf) yang dioptimalkan',
+        summary: 'Mengambil Mapbox Vector Tile (.pbf) termasuk garis pantai presisi hingga zoom 22',
         parameters: [
-          { name: 'z', in: 'path', required: true, schema: { type: 'integer', minimum: 0, maximum: 20 } },
+          { name: 'z', in: 'path', required: true, schema: { type: 'integer', minimum: 0, maximum: 22 } },
           { name: 'x', in: 'path', required: true, schema: { type: 'integer', minimum: 0 } },
           { name: 'y', in: 'path', required: true, schema: { type: 'integer', minimum: 0 } },
           { name: 'category', in: 'query', required: false, schema: { type: 'string' } },
